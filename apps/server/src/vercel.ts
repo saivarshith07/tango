@@ -10,7 +10,7 @@ import { GameService } from './service.ts'
 const { database, admin } = readConfig({ ...process.env, NODE_ENV: 'production' })
 if (!('url' in database)) throw new Error('Set DATABASE_URL.')
 
-const db = openPostgres(database.url, database.ca)
+const db = openPostgres(database.url)
 const app = createApp({
   service: new GameService(new PostgresGameRepository(db)),
   accounts: new Accounts({ db, admin }),

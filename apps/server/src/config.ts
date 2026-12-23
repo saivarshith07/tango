@@ -3,7 +3,7 @@ import { normalEmail } from './accounts.ts'
 export type Config = {
   port: number
   /** Without a URL, the database is a folder on this computer. */
-  database: { url: string; ca?: string } | { folder: string }
+  database: { url: string } | { folder: string }
   /** Runs the guest list. Without one, anyone may sign in. */
   admin: string | null
 }
@@ -22,7 +22,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   return {
     port: Number(env.PORT ?? 8787),
     database: env.DATABASE_URL
-      ? { url: env.DATABASE_URL, ca: env.DATABASE_CA }
+      ? { url: env.DATABASE_URL }
       : { folder: env.TANGO_DB ?? './data/local-db' },
     admin: admin ?? null,
   }

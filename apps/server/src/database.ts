@@ -1,4 +1,6 @@
+import { rootCertificates } from 'node:tls'
 import pg from 'pg'
+import { SUPABASE_ROOT_CA } from './supabaseCa.ts'
 
 /** The little of Postgres that Tango needs, so tests and local play can use one that runs inside Node. */
 export interface Database {
@@ -13,8 +15,6 @@ export interface Database {
  * schema on the internet through its Data API, and these must stay behind the server.
  */
 const TABLES = `
-  CREATE SCHEMA IF NOT EXISTS tango;
-
   CREATE TABLE IF NOT EXISTS tango.players (
     id         integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email      text NOT NULL UNIQUE,
@@ -60,12 +60,16 @@ const TABLES = `
 
 /** Safe to run again: it only adds what is missing. */
 export async function createTables(db: Database) {
+  // Asked first, because a login that may only use this schema is not allowed to run CREATE SCHEMA at all.
+  const [{ missing }] = await db.query<{ missing: boolean }>(`SELECT to_regnamespace('tango') IS NULL AS missing`)
+  if (missing) await db.query('CREATE SCHEMA tango')
   for (const statement of TABLES.split(';').filter((text) => text.trim())) await db.query(statement)
 }
 
-/** `ca` is the certificate the server must prove itself with, for hosts like Supabase that sign their own. */
-export function openPostgres(url: string, ca?: string): Database {
-  const pool = new pg.Pool({ connectionString: url, ssl: { ca }, max: 3, idleTimeoutMillis: 5000, connectionTimeoutMillis: 10_000 })
+/** The server must prove itself with a certificate from a public authority, or from Supabase. */
+export function openPostgres(url: string): Database {
+  const ssl = { ca: [...rootCertificates, SUPABASE_ROOT_CA] }
+  const pool = new pg.Pool({ connectionString: url, ssl, max: 3, idleTimeoutMillis: 5000, connectionTimeoutMillis: 10_000 })
   // An idle connection the database closed is replaced on the next query. Without a listener it would end the app.
   pool.on('error', (error) => console.warn('Database connection closed:', error.message))
 

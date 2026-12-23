@@ -51,10 +51,17 @@ The site runs free on Vercel, with a free Supabase database. Each push to `main`
 | Setting | Value |
 | --- | --- |
 | `DATABASE_URL` | Required. Supabase's "Transaction pooler" connection string. |
-| `DATABASE_CA` | Supabase's certificate, so the server knows it is really talking to Supabase. |
 | `TANGO_ADMIN_EMAIL` | Required. Your own email. You can always sign in, and you invite everyone else. |
 
-The tables are in a schema called `tango`, because Supabase puts the `public` one on the internet. The function runs in
+The tables are in a schema called `tango`, because Supabase puts the `public` one on the internet. That also lets Tango
+share a Supabase project with another app: give it a login of its own that can only use that schema.
+
+```sql
+create role tango_app login password 'CHOOSE-ONE';
+create schema tango authorization tango_app;
+```
+
+Its user name in the connection string is then `tango_app.<project ref>`. The function runs in
 Mumbai (`REGION` in `apps/server/buildVercel.ts`), so make the Supabase project there too.
 
 ## Limits

@@ -16,7 +16,7 @@ try {
 }
 
 const { port, database, admin } = config
-const db = 'url' in database ? openPostgres(database.url, database.ca) : await openLocal(database.folder)
+const db = 'url' in database ? openPostgres(database.url) : await openLocal(database.folder)
 await createTables(db)
 const app = createApp({
   service: new GameService(new PostgresGameRepository(db)),

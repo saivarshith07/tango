@@ -11,7 +11,7 @@ const REGION = 'bom1' // Mumbai, the same as the Supabase project.
 
 const { database } = readConfig({ ...process.env, NODE_ENV: 'production' })
 if ('url' in database) {
-  const db = openPostgres(database.url, database.ca)
+  const db = openPostgres(database.url)
   await createTables(db)
   await db.close()
 }
