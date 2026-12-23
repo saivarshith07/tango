@@ -46,6 +46,17 @@ type Progress = Pick<Overview, 'level' | 'skipped'>
 
 export const isOpen = (level: number, reached: number) => level <= reached || Object.values(FIRST_LEVEL).includes(level)
 
+export type LevelState = 'current' | 'locked' | 'open' | 'solved' | 'passed'
+
+/** How a level looks on the home page. `passed` is an unsolved level below where the player chose to start. */
+export function levelState(level: number, { level: reached, skipped, startLevel }: Progress & Pick<Overview, 'startLevel'>): LevelState {
+  if (level === reached) return 'current'
+  if (!isOpen(level, reached)) return 'locked'
+  if (level > reached) return 'open'
+  if (!skipped.includes(level)) return 'solved'
+  return level < startLevel ? 'passed' : 'open'
+}
+
 /** The level to play next at a difficulty, or null when all of its levels are solved. */
 export function nextLevelAt(difficulty: Difficulty, { level, skipped }: Progress): number | null {
   const at = (n: number) => difficultyOf({ kind: 'level', level: n }) === difficulty

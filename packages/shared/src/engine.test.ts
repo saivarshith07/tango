@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DIFFICULTIES, dailyNumber, difficultyOf, levelAfter, nextLevelAt, parseKey, puzzleFor } from './catalog.ts'
+import { DIFFICULTIES, dailyNumber, difficultyOf, levelAfter, levelState, nextLevelAt, parseKey, puzzleFor } from './catalog.ts'
 import { generatePuzzle } from './generator.ts'
 import { overviewOf, streaks } from './progress.ts'
 import { getHint } from './hints.ts'
@@ -114,6 +114,14 @@ describe('catalog', () => {
     expect(next(40, [20])).toEqual([null, 20, 40])
   })
 
+  it('shows levels below a chosen start as done, and other skipped ones as open', () => {
+    const upTo = (n: number, solved: number[]) => Array.from({ length: n }, (_, i) => i + 1).filter((level) => !solved.includes(level))
+    const pro = { level: 31, startLevel: 31, skipped: upTo(30, [5]) }
+    expect([5, 6, 30, 31, 32].map((level) => levelState(level, pro))).toEqual(['solved', 'passed', 'passed', 'current', 'locked'])
+    const jumped = { level: 12, startLevel: 1, skipped: upTo(10, []) }
+    expect([3, 11, 12, 13, 31].map((level) => levelState(level, jumped))).toEqual(['open', 'solved', 'current', 'locked', 'open'])
+  })
+
   it('moves on to a skipped level, or past the solved ones', () => {
     expect(levelAfter(3, { level: 32, skipped: [4, 5] })).toBe(4)
     expect(levelAfter(5, { level: 32, skipped: [4] })).toBe(32)
@@ -139,7 +147,7 @@ describe('progress', () => {
     expect(none).toMatchObject({ level: 1, skipped: [], daily: { key: 'daily:2027-01-10', number: 19, status: 'new', elapsedMs: 0 } })
     const some = overviewOf({ solved: ['level:1', 'level:3', 'daily:2027-01-10'], startLevel: 1, daily: { status: 'solved', elapsedMs: 7000 } }, today)
     expect(some).toMatchObject({ level: 4, skipped: [2], daily: { status: 'solved', elapsedMs: 7000 }, streak: { current: 1 } })
-    expect(overviewOf({ solved: ['level:2'], startLevel: 11, daily: null }, today)).toMatchObject({ level: 11, skipped: [1, 3, 4, 5, 6, 7, 8, 9, 10] })
+    expect(overviewOf({ solved: ['level:2'], startLevel: 11, daily: null }, today)).toMatchObject({ level: 11, startLevel: 11, skipped: [1, 3, 4, 5, 6, 7, 8, 9, 10] })
     expect(overviewOf({ solved: ['level:99999'], startLevel: 1, daily: null }, today).level).toBe(99_999)
   })
 

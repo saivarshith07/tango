@@ -17,6 +17,7 @@ export function overviewOf({ solved, startLevel, daily }: PlayerProgress, today:
   return {
     daily: { key: dailyKey(today), number: dailyNumber(today), status: daily?.status ?? 'new', elapsedMs: daily?.elapsedMs ?? 0 },
     level,
+    startLevel,
     skipped: Array.from({ length: level - 1 }, (_, i) => i + 1).filter((n) => !levels.has(n)),
     streak: streaks(days, dayIndex(today)),
   }
