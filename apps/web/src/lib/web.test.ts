@@ -1,0 +1,106 @@
+import { describe, expect, it, vi } from 'vitest'
+import { puzzleFor } from '@tango/shared/catalog'
+import type { Hint } from '@tango/shared/hints'
+import { solveByLogic } from '@tango/shared/solver'
+import { EMPTY, MOON, SUN, type Board } from '@tango/shared/types'
+import { ApiError, localToday, type Snapshot } from './api.ts'
+import { formatTime, nameFromEmail } from './format.ts'
+import { gameReducer, startState, type GameAction, type GameState } from './gameReducer.ts'
+import { Saver } from './saver.ts'
+
+const puzzle = puzzleFor({ kind: 'level', level: 1 })
+const solution = solveByLogic(puzzle)!
+const free = puzzle.givens.indexOf(EMPTY)
+const given = puzzle.givens.findIndex((cell) => cell !== EMPTY)
+const start = (board: Board = puzzle.givens) =>
+  startState({ puzzle, game: { key: 'level:1', board, elapsedMs: 0, hintsUsed: 0, status: 'playing', best: null } })
+const play = (state: GameState, ...actions: GameAction[]) => actions.reduce(gameReducer, state)
+
+describe('game', () => {
+  it('cycles a cell through sun, moon and empty', () => {
+    const tap = { type: 'tap', cell: free } as const
+    expect(play(start(), tap).board[free]).toBe(SUN)
+    expect(play(start(), tap, tap).board[free]).toBe(MOON)
+    expect(play(start(), tap, tap, tap).board[free]).toBe(EMPTY)
+  })
+
+  it('leaves given cells alone', () => {
+    expect(play(start(), { type: 'tap', cell: given })).toEqual(start())
+  })
+
+  it('undoes moves, including a clear', () => {
+    const tapped = play(start(), { type: 'tap', cell: free })
+    expect(play(tapped, { type: 'undo' }).board).toEqual(puzzle.givens)
+    const cleared = play(tapped, { type: 'clear' })
+    expect(cleared.board).toEqual(puzzle.givens)
+    expect(play(cleared, { type: 'undo' }).board).toEqual(tapped.board)
+  })
+
+  it('places a hint and counts it', () => {
+    const hint = { cell: free, value: solution[free] as 1 | 2, rule: 'three' as const, because: [] }
+    const state = play(start(), { type: 'hint', hint }, { type: 'applyHint' })
+    expect(state).toMatchObject({ hint: null, hintsUsed: 1 })
+    expect(state.board[free]).toBe(solution[free])
+  })
+
+  it('charges for a hint once per board', () => {
+    const hint: Hint = { cell: free, value: SUN, rule: 'three', because: [] }
+    const ask: GameAction = { type: 'hint', hint }
+    const reopened = play(start(), ask, { type: 'closeHint' }, ask)
+    expect(reopened).toMatchObject({ hintsUsed: 1, hint })
+    expect(play(reopened, { type: 'tap', cell: free }, ask).hintsUsed).toBe(2)
+  })
+
+  it('is solved by the last right move, then stops accepting moves', () => {
+    const almost = solution.map((cell, i) => (i === free ? EMPTY : cell))
+    const taps = Array(solution[free]).fill({ type: 'tap', cell: free }) as GameAction[]
+    const done = play(start(almost), ...taps)
+    expect(done.solved).toBe(true)
+    expect(play(done, { type: 'clear' })).toBe(done)
+  })
+})
+
+describe('saver', () => {
+  const snap = (elapsedMs: number): Snapshot => ({ board: [], elapsedMs, hintsUsed: 0 })
+
+  it('sends one at a time and skips to the newest', async () => {
+    const sent: number[] = []
+    const release: (() => void)[] = []
+    const status = vi.fn()
+    const saver = new Saver((s) => new Promise<void>((done) => (sent.push(s.elapsedMs), release.push(done))), status)
+    saver.queue(snap(1))
+    saver.queue(snap(2))
+    saver.queue(snap(3))
+    expect(sent).toEqual([1])
+    release[0]()
+    await vi.waitFor(() => expect(sent).toEqual([1, 3]))
+    release[1]()
+    await vi.waitFor(() => expect(status.mock.calls).toEqual([['saved']]))
+  })
+
+  it('retries when the server is unreachable', async () => {
+    const send = vi.fn().mockRejectedValueOnce(new ApiError(0, 'offline')).mockResolvedValue(null)
+    const status = vi.fn()
+    new Saver(send, status, 1).queue(snap(1))
+    await vi.waitFor(() => expect(status.mock.calls).toEqual([['retrying'], ['saved']]))
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry a save the server refused', async () => {
+    const send = vi.fn().mockRejectedValue(new ApiError(400, 'bad'))
+    const status = vi.fn()
+    new Saver(send, status, 1).queue(snap(1))
+    await vi.waitFor(() => expect(status.mock.calls).toEqual([['refused']]))
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+})
+
+it('formats times and dates', () => {
+  expect([0, 65_000, 3_661_000].map(formatTime)).toEqual(['0:00', '1:05', '1:01:01'])
+  expect(localToday(new Date(2027, 0, 5, 23, 59))).toBe('2027-01-05')
+})
+
+it('suggests a name from an email', () => {
+  const emails = ['asha.k+games@example.com', 'ben_lee92@example.com', 'sam@example.com', '123@example.com']
+  expect(emails.map(nameFromEmail)).toEqual(['Asha K', 'Ben Lee', 'Sam', ''])
+})

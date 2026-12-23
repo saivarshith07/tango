@@ -1,0 +1,105 @@
+import { serveStatic } from '@hono/node-server/serve-static'
+import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { compress } from 'hono/compress'
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import type { Board, Player } from '@tango/shared/types'
+import type { Accounts, SignedIn } from './accounts.ts'
+import { RequestError } from './errors.ts'
+import type { GameService, SaveInput } from './service.ts'
+
+const COOKIE = 'tango_session'
+const MAX_ELAPSED_MS = 1000 * 60 * 60 * 24 * 365
+
+type Options = { service: GameService; accounts: Accounts; secureCookies: boolean }
+
+export function createApp({ service, accounts, secureCookies }: Options) {
+  const app = new Hono<{ Variables: { player: SignedIn } }>()
+
+  app.onError((error, c) => {
+    if (error instanceof RequestError) return c.json({ error: error.message }, error.status)
+    console.error(error)
+    return c.json({ error: 'Something went wrong.' }, 500)
+  })
+
+  app.use(compress())
+  app.use('/api/*', bodyLimit({ maxSize: 4096 }))
+
+  app.get('/api/health', (c) => c.json({ ok: true }))
+
+  app.get('/api/session', (c) => {
+    const player = accounts.playerFor(getCookie(c, COOKIE))
+    return c.json({ player: player && publicPlayer(player) })
+  })
+
+  app.post('/api/login/code', async (c) => {
+    await accounts.sendCode((await textFields(c)).email)
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/login', async (c) => {
+    const { email, code } = await textFields(c)
+    setCookie(c, COOKIE, accounts.verify(email, code), {
+      httpOnly: true,
+      sameSite: 'Strict',
+      secure: secureCookies,
+      path: '/',
+      maxAge: 60 * 60 * 24 * 180,
+    })
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/logout', (c) => {
+    accounts.signOut(getCookie(c, COOKIE))
+    deleteCookie(c, COOKIE, { path: '/' })
+    return c.json({ ok: true })
+  })
+
+  app.use('/api/*', async (c, next) => {
+    const player = accounts.playerFor(getCookie(c, COOKIE))
+    if (!player) return c.json({ error: 'Sign in to play.' }, 401)
+    c.set('player', player)
+    await next()
+  })
+
+  app.put('/api/me', async (c) => c.json({ name: accounts.rename(c.var.player.id, (await textFields(c)).name) }))
+  app.get('/api/overview', (c) => c.json(service.overview(c.var.player.id, c.req.query('today') ?? '')))
+  app.get('/api/games/:key', (c) => c.json(service.open(c.var.player.id, c.req.param('key'))))
+  app.get('/api/games/:key/scores', (c) => c.json(service.scores(c.var.player.id, c.req.param('key'))))
+  app.post('/api/games/:key/replay', (c) => c.json(service.replay(c.var.player.id, c.req.param('key'))))
+  app.put('/api/games/:key', async (c) => {
+    const input = parseSave(await c.req.json().catch(() => null))
+    if (!input) return c.json({ error: 'That save is not valid.' }, 400)
+    return c.json(service.save(c.var.player.id, c.req.param('key'), input))
+  })
+  app.all('/api/*', (c) => c.json({ error: 'Not found.' }, 404))
+
+  // Paths are from the repo root, where every script runs.
+  // Built files have a hash in their name, so browsers can keep them for good.
+  app.use('/assets/*', async (c, next) => {
+    await next()
+    if (c.res.ok) c.header('Cache-Control', 'public, max-age=31536000, immutable')
+  })
+  app.use('*', serveStatic({ root: './apps/web/dist' }))
+  return app
+}
+
+const publicPlayer = ({ email, name }: SignedIn): Player => ({ email, name })
+
+/** The text fields of a JSON body. Missing or non-text ones read as empty. */
+async function textFields(c: Context): Promise<Record<'email' | 'code' | 'name', string>> {
+  const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  return { email: text(body.email), code: text(body.code), name: text(body.name) }
+}
+
+function parseSave(body: unknown): SaveInput | null {
+  if (typeof body !== 'object' || body === null) return null
+  const { board, elapsedMs, hintsUsed } = body as Record<string, unknown>
+  if (!Array.isArray(board) || !board.every((cell) => cell === 0 || cell === 1 || cell === 2)) return null
+  if (!isCount(elapsedMs, MAX_ELAPSED_MS) || !isCount(hintsUsed, 10_000)) return null
+  return { board: board as Board, elapsedMs, hintsUsed }
+}
+
+const isCount = (value: unknown, max: number): value is number =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) <= max

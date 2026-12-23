@@ -1,0 +1,41 @@
+export const EMPTY = 0
+export const SUN = 1
+export const MOON = 2
+
+export type Mark = typeof SUN | typeof MOON
+export type Cell = typeof EMPTY | Mark
+export type Board = Cell[]
+
+/** A sign between two neighbouring cells: `=` when `same`, `×` otherwise. */
+export type Edge = { a: number; b: number; same: boolean }
+
+export type Puzzle = { size: number; givens: Board; edges: Edge[] }
+
+export type GameStatus = 'playing' | 'solved'
+
+export type Run = { ms: number; hints: number }
+
+export type Game = {
+  key: string
+  board: Board
+  elapsedMs: number
+  hintsUsed: number
+  status: GameStatus
+  /** The fastest finished run, kept when a level is played again. */
+  best: Run | null
+}
+
+export type Overview = {
+  daily: { key: string; number: number; status: GameStatus | 'new'; elapsedMs: number }
+  level: number
+  streak: { current: number; best: number }
+}
+
+export type Player = { email: string; name: string | null }
+
+export type Score = Run & { rank: number; name: string; you: boolean }
+
+/** Fastest first. `you` is there even when you're below the top of the list. */
+export type Scores = { top: Score[]; you: Score | null }
+
+export const opposite = (mark: Mark): Mark => (mark === SUN ? MOON : SUN)

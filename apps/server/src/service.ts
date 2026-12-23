@@ -1,0 +1,123 @@
+import { LAST_LEVEL, dailyKey, dailyNumber, dayIndex, levelKey, parseKey, puzzleFor, type PuzzleRef } from '@tango/shared/catalog'
+import { isSolved, respectsGivens } from '@tango/shared/rules'
+import type { Board, Game, Overview, Puzzle, Run, Score, Scores } from '@tango/shared/types'
+import { RequestError } from './errors.ts'
+import type { GameRepository } from './games.ts'
+
+export type SaveInput = { board: Board; elapsedMs: number; hintsUsed: number }
+export type OpenGame = { puzzle: Puzzle; game: Game }
+
+const TOP = 10
+
+export class GameService {
+  readonly #games: GameRepository
+  readonly #now: () => Date
+
+  constructor(games: GameRepository, now: () => Date = () => new Date()) {
+    this.#games = games
+    this.#now = now
+  }
+
+  overview(playerId: number, today: string): Overview {
+    this.#requireCurrentDay(today)
+    const solved = this.#games.solvedKeys(playerId).map(parseKey)
+    const levels = solved.flatMap((ref) => (ref?.kind === 'level' ? [ref.level] : []))
+    const days = solved.flatMap((ref) => (ref?.kind === 'daily' ? [dayIndex(ref.date)] : []))
+    const key = dailyKey(today)
+    const daily = this.#games.find(playerId, key)
+    return {
+      daily: { key, number: dailyNumber(today), status: daily?.status ?? 'new', elapsedMs: daily?.elapsedMs ?? 0 },
+      level: Math.min(Math.max(0, ...levels) + 1, LAST_LEVEL),
+      streak: streaks(days, dayIndex(today)),
+    }
+  }
+
+  open(playerId: number, key: string): OpenGame {
+    const { puzzle } = this.#requirePlayable(playerId, key)
+    return { puzzle, game: this.#games.find(playerId, key) ?? newGame(key, puzzle, null) }
+  }
+
+  /** Decides for itself whether the board is solved. A solved game only changes through `replay`. */
+  save(playerId: number, key: string, input: SaveInput): Game {
+    const { puzzle } = this.#requirePlayable(playerId, key)
+    const existing = this.#games.find(playerId, key)
+    if (existing?.status === 'solved') return existing
+    if (input.board.length !== puzzle.givens.length || !respectsGivens(puzzle, input.board)) {
+      throw new RequestError(400, 'That board does not belong to this puzzle.')
+    }
+    const solved = isSolved(puzzle, input.board)
+    const elapsedMs = Math.max(input.elapsedMs, existing?.elapsedMs ?? 0)
+    const hintsUsed = Math.max(input.hintsUsed, existing?.hintsUsed ?? 0)
+    const game: Game = {
+      key,
+      board: input.board,
+      elapsedMs,
+      hintsUsed,
+      status: solved ? 'solved' : 'playing',
+      best: solved ? faster(existing?.best ?? null, { ms: elapsedMs, hints: hintsUsed }) : (existing?.best ?? null),
+    }
+    this.#games.save(playerId, game)
+    return game
+  }
+
+  /** Starts a solved level again and keeps the best time. Daily puzzles get one go. */
+  replay(playerId: number, key: string): OpenGame {
+    const { ref, puzzle } = this.#requirePlayable(playerId, key)
+    if (ref.kind === 'daily') throw new RequestError(403, 'The daily puzzle can only be played once.')
+    const existing = this.#games.find(playerId, key)
+    if (existing?.status !== 'solved') throw new RequestError(400, 'Finish this level before playing it again.')
+    const game = newGame(key, puzzle, existing.best)
+    this.#games.save(playerId, game)
+    return { puzzle, game }
+  }
+
+  scores(playerId: number, key: string): Scores {
+    this.#requirePlayable(playerId, key)
+    const all = this.#games.bestRuns(key).map(
+      (run, i): Score => ({ rank: i + 1, name: run.name, ms: run.ms, hints: run.hints, you: run.playerId === playerId }),
+    )
+    return { top: all.slice(0, TOP), you: all.find((score) => score.you) ?? null }
+  }
+
+  #requirePlayable(playerId: number, key: string): { ref: PuzzleRef; puzzle: Puzzle } {
+    const ref = parseKey(key)
+    if (!ref) throw new RequestError(404, 'There is no such puzzle.')
+    if (ref.kind === 'daily') this.#requireCurrentDay(ref.date)
+    else if (ref.level > 1 && !this.#games.find(playerId, levelKey(ref.level - 1))?.best) {
+      throw new RequestError(403, 'Finish the level before this one first.')
+    }
+    return { ref, puzzle: puzzleFor(ref) }
+  }
+
+  /** The player's "today" can be a day either side of UTC, depending on where they are. */
+  #requireCurrentDay(date: string) {
+    const utcToday = dayIndex(this.#now().toISOString().slice(0, 10))
+    const day = dayIndex(date)
+    if (Number.isNaN(day)) throw new RequestError(400, 'That is not a date.')
+    if (Math.abs(day - utcToday) > 1) throw new RequestError(403, 'That daily puzzle is not open today.')
+  }
+}
+
+const newGame = (key: string, puzzle: Puzzle, best: Run | null): Game => ({
+  key,
+  board: puzzle.givens,
+  elapsedMs: 0,
+  hintsUsed: 0,
+  status: 'playing',
+  best,
+})
+
+const faster = (old: Run | null, run: Run): Run => (old && old.ms <= run.ms ? old : run)
+
+/** The current streak survives until the end of the day after the last solve. */
+export function streaks(days: number[], today: number): Overview['streak'] {
+  let best = 0
+  let run = 0
+  let previous = Number.NaN
+  for (const day of [...days].sort((a, b) => a - b)) {
+    run = day === previous + 1 ? run + 1 : 1
+    best = Math.max(best, run)
+    previous = day
+  }
+  return { current: previous >= today - 1 ? run : 0, best }
+}
