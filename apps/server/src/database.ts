@@ -1,82 +1,86 @@
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import pg from 'pg'
 
-export function openDatabase(path: string): DatabaseSync {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-  const db = new DatabaseSync(path)
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
-  setAsideSoloGames(db)
-  replaceLoginCodes(db)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS players (
-      id         INTEGER PRIMARY KEY,
-      email      TEXT NOT NULL UNIQUE,
-      name       TEXT,
-      phone_hash TEXT,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    ) STRICT;
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY,
-      player_id  INTEGER NOT NULL REFERENCES players (id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-
-    CREATE TABLE IF NOT EXISTS games (
-      player_id  INTEGER NOT NULL REFERENCES players (id) ON DELETE CASCADE,
-      key        TEXT NOT NULL,
-      board      TEXT NOT NULL,
-      elapsed_ms INTEGER NOT NULL,
-      hints_used INTEGER NOT NULL,
-      status     TEXT NOT NULL CHECK (status IN ('playing', 'solved')),
-      best_ms    INTEGER,
-      best_hints INTEGER,
-      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (player_id, key)
-    ) STRICT;
-
-    CREATE INDEX IF NOT EXISTS games_by_best ON games (key, best_ms) WHERE best_ms IS NOT NULL;
-  `)
-  return db
+/** The little of Postgres that Tango needs, so tests and local play can use one that runs inside Node. */
+export interface Database {
+  query<Row>(sql: string, values?: unknown[]): Promise<Row[]>
+  /** All of `work` happens, or none of it. */
+  transaction<Result>(work: (db: Pick<Database, 'query'>) => Promise<Result>): Promise<Result>
+  close(): Promise<void>
 }
 
-/** Before there were players, games had no owner. Keeps them for the first player to claim. */
-function setAsideSoloGames(db: DatabaseSync) {
-  const columns = db.prepare('PRAGMA table_info(games)').all()
-  if (columns.length && !columns.some((column) => column.name === 'player_id')) {
-    db.exec('ALTER TABLE games RENAME TO solo_games')
-  }
+/**
+ * The tables have a schema of their own. Supabase puts everything in the `public`
+ * schema on the internet through its Data API, and these must stay behind the server.
+ */
+const TABLES = `
+  CREATE SCHEMA IF NOT EXISTS tango;
+
+  CREATE TABLE IF NOT EXISTS tango.players (
+    id         integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    email      text NOT NULL UNIQUE,
+    name       text,
+    phone_hash text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE IF NOT EXISTS tango.sessions (
+    token_hash text PRIMARY KEY,
+    player_id  integer NOT NULL REFERENCES tango.players (id) ON DELETE CASCADE,
+    expires_at bigint NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tango.login_tries (
+    email      text PRIMARY KEY,
+    tries      integer NOT NULL,
+    started_at bigint NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tango.games (
+    player_id  integer NOT NULL REFERENCES tango.players (id) ON DELETE CASCADE,
+    key        text NOT NULL,
+    board      text NOT NULL,
+    elapsed_ms integer NOT NULL,
+    hints_used integer NOT NULL,
+    status     text NOT NULL CHECK (status IN ('playing', 'solved')),
+    best_ms    integer,
+    best_hints integer,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (player_id, key)
+  );
+
+  CREATE INDEX IF NOT EXISTS games_by_best ON tango.games (key, best_ms) WHERE best_ms IS NOT NULL;
+`
+
+/** Safe to run again: it only adds what is missing. */
+export async function createTables(db: Database) {
+  for (const statement of TABLES.split(';').filter((text) => text.trim())) await db.query(statement)
 }
 
-/** Sign-in used to email a code. Players from then set their phone number on their next sign-in. */
-function replaceLoginCodes(db: DatabaseSync) {
-  db.exec('DROP TABLE IF EXISTS login_codes')
-  const columns = db.prepare('PRAGMA table_info(players)').all()
-  if (columns.length && !columns.some((column) => column.name === 'phone_hash')) {
-    db.exec('ALTER TABLE players ADD COLUMN phone_hash TEXT')
-  }
-}
+/** `ca` is the certificate the server must prove itself with, for hosts like Supabase that sign their own. */
+export function openPostgres(url: string, ca?: string): Database {
+  const pool = new pg.Pool({ connectionString: url, ssl: { ca }, max: 3, idleTimeoutMillis: 5000, connectionTimeoutMillis: 10_000 })
+  // An idle connection the database closed is replaced on the next query. Without a listener it would end the app.
+  pool.on('error', (error) => console.warn('Database connection closed:', error.message))
 
-export function claimSoloGames(db: DatabaseSync, playerId: number) {
-  if (!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'solo_games'`).get()) return
-  db.prepare(
-    `INSERT INTO games (player_id, key, board, elapsed_ms, hints_used, status, best_ms, best_hints)
-     SELECT ?, key, board, elapsed_ms, hints_used, status,
-       iif(status = 'solved', elapsed_ms, NULL), iif(status = 'solved', hints_used, NULL)
-     FROM solo_games`,
-  ).run(playerId)
-  db.exec('DROP TABLE solo_games')
-}
-
-export function transaction<T>(db: DatabaseSync, work: () => T): T {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const result = work()
-    db.exec('COMMIT')
-    return result
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
+  return {
+    query: async <Row>(sql: string, values?: unknown[]) => (await pool.query(sql, values)).rows as Row[],
+    async transaction(work) {
+      const client = await pool.connect()
+      let broken = false
+      try {
+        await client.query('BEGIN')
+        const result = await work({
+          query: async <Row>(sql: string, values?: unknown[]) => (await client.query(sql, values)).rows as Row[],
+        })
+        await client.query('COMMIT')
+        return result
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => (broken = true))
+        throw error
+      } finally {
+        client.release(broken)
+      }
+    },
+    close: () => pool.end(),
   }
 }

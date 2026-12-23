@@ -27,6 +27,7 @@
     "apps/*/src",
     "packages/*/src",
     "apps/web/vite.config.ts",
+    "apps/server/buildVercel.ts",
     "vitest.config.ts"
   ]
 }

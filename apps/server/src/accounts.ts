@@ -1,29 +1,28 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import type { Player } from '@tango/shared/types'
-import { claimSoloGames, transaction } from './database.ts'
+import type { Database } from './database.ts'
 import { RequestError } from './errors.ts'
-import { RateLimiter } from './rateLimiter.ts'
 
 const MINUTE = 60_000
 const SESSION_LIFE_MS = 180 * 24 * 60 * MINUTE
+const MAX_TRIES = 10
+const TRIES_WINDOW_MS = 15 * MINUTE
 const MAX_NAME = 24
 
 export type SignedIn = Player & { id: number }
 
 /** `invited` is null when anyone may sign in, which only local development allows. */
-type Options = { db: DatabaseSync; invited: Set<string> | null; now?: () => number }
+type Options = { db: Database; invited: Set<string> | null; now?: () => number }
 
 /**
  * Players sign in with their email and phone number. The first sign-in for an
  * email sets its number; after that the number has to match.
  */
 export class Accounts {
-  readonly #db: DatabaseSync
+  readonly #db: Database
   readonly #invited: Set<string> | null
   readonly #now: () => number
-  readonly #triesPerEmail = new RateLimiter(10, 15 * MINUTE)
 
   constructor({ db, invited, now = Date.now }: Options) {
     this.#db = db
@@ -37,59 +36,74 @@ export class Accounts {
     if (!email) throw new RequestError(400, "That doesn't look like an email address.")
     const phone = normalPhone(phoneInput)
     if (!phone) throw new RequestError(400, "That doesn't look like a phone number.")
-    if (!this.#triesPerEmail.allow(email, this.#now())) {
+    if ((await this.#countTry(email)) > MAX_TRIES) {
       throw new RequestError(429, 'Too many tries for that email. Wait 15 minutes.')
     }
 
-    const known = this.#db.prepare('SELECT phone_hash FROM players WHERE email = ?').get(email)?.phone_hash
-    const matches = known ? await isSamePhone(phone, String(known)) : true
-    const phoneHash = known ? String(known) : await hashPhone(phone)
+    const [player] = await this.#db.query<{ phone_hash: string | null }>(
+      'SELECT phone_hash FROM tango.players WHERE email = $1',
+      [email],
+    )
+    const known = player?.phone_hash
+    const matches = known ? await isSamePhone(phone, known) : true
+    const phoneHash = known ?? (await hashPhone(phone))
     if (!matches || !this.#isInvited(email)) throw noMatch()
 
     const token = randomBytes(32).toString('hex')
-    transaction(this.#db, () => {
-      const added = this.#db
-        .prepare('INSERT INTO players (email, phone_hash) VALUES (?, ?) ON CONFLICT DO NOTHING')
-        .run(email, phoneHash)
-      if (added.changes) claimSoloGames(this.#db, Number(added.lastInsertRowid))
-      else if (!known) this.#setFirstPhone(email, phoneHash)
-      this.#db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(this.#now())
-      this.#db
-        .prepare('INSERT INTO sessions (token_hash, player_id, expires_at) SELECT ?, id, ? FROM players WHERE email = ?')
-        .run(hashToken(token), this.#now() + SESSION_LIFE_MS, email)
+    await this.#db.transaction(async (db) => {
+      const added = await db.query(
+        'INSERT INTO tango.players (email, phone_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
+        [email, phoneHash],
+      )
+      if (!added.length && !known) {
+        // Refuses if someone else set the number while this sign-in was being checked.
+        const set = await db.query(
+          'UPDATE tango.players SET phone_hash = $1 WHERE email = $2 AND phone_hash IS NULL RETURNING id',
+          [phoneHash, email],
+        )
+        if (!set.length) throw noMatch()
+      }
+      await db.query('DELETE FROM tango.sessions WHERE expires_at < $1', [this.#now()])
+      await db.query(
+        `INSERT INTO tango.sessions (token_hash, player_id, expires_at)
+         SELECT $1, id, $2 FROM tango.players WHERE email = $3`,
+        [hashToken(token), this.#now() + SESSION_LIFE_MS, email],
+      )
     })
     return token
   }
 
   /** Taking an email off the guest list ends its sessions too. */
-  playerFor(token: string | undefined): SignedIn | null {
+  async playerFor(token: string | undefined): Promise<SignedIn | null> {
     if (!token) return null
-    const row = this.#db
-      .prepare(
-        `SELECT players.id, email, name FROM sessions JOIN players ON players.id = player_id
-         WHERE token_hash = ? AND expires_at > ?`,
-      )
-      .get(hashToken(token), this.#now()) as SignedIn | undefined
-    return row && this.#isInvited(row.email) ? { ...row } : null
+    const [player] = await this.#db.query<SignedIn>(
+      `SELECT players.id, email, name FROM tango.sessions JOIN tango.players ON players.id = player_id
+       WHERE token_hash = $1 AND expires_at > $2`,
+      [hashToken(token), this.#now()],
+    )
+    return player && this.#isInvited(player.email) ? player : null
   }
 
-  signOut(token: string | undefined) {
-    if (token) this.#db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token))
+  async signOut(token: string | undefined) {
+    if (token) await this.#db.query('DELETE FROM tango.sessions WHERE token_hash = $1', [hashToken(token)])
   }
 
-  rename(playerId: number, input: string): string {
+  async rename(playerId: number, input: string): Promise<string> {
     const name = input.replace(/[\p{C}\s]+/gu, ' ').trim()
     if (!name || name.length > MAX_NAME) throw new RequestError(400, `Pick a name of 1 to ${MAX_NAME} characters.`)
-    this.#db.prepare('UPDATE players SET name = ? WHERE id = ?').run(name, playerId)
+    await this.#db.query('UPDATE tango.players SET name = $1 WHERE id = $2', [name, playerId])
     return name
   }
 
-  /** Refuses if someone else set the number while this sign-in was being checked. */
-  #setFirstPhone(email: string, phoneHash: string) {
-    const set = this.#db
-      .prepare('UPDATE players SET phone_hash = ? WHERE email = ? AND phone_hash IS NULL')
-      .run(phoneHash, email)
-    if (!set.changes) throw noMatch()
+  /** Counted in the database, because a host may run several copies of the server at once. */
+  async #countTry(email: string): Promise<number> {
+    await this.#db.query('DELETE FROM tango.login_tries WHERE started_at <= $1', [this.#now() - TRIES_WINDOW_MS])
+    const [{ tries }] = await this.#db.query<{ tries: number }>(
+      `INSERT INTO tango.login_tries (email, tries, started_at) VALUES ($1, 1, $2)
+       ON CONFLICT (email) DO UPDATE SET tries = login_tries.tries + 1 RETURNING tries`,
+      [email, this.#now()],
+    )
+    return tries
   }
 
   #isInvited(email: string) {

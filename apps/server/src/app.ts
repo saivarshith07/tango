@@ -8,7 +8,11 @@ import type { Accounts, SignedIn } from './accounts.ts'
 import { RequestError } from './errors.ts'
 import type { GameService, SaveInput } from './service.ts'
 
-const MAX_ELAPSED_MS = 1000 * 60 * 60 * 24 * 365
+/** About 23 days, and the most the database's integers can take. */
+const MAX_ELAPSED_MS = 2_000_000_000
+
+/** The login token is readable by scripts, so only this site's own scripts may run. */
+export const CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'"
 
 type Options = { service: GameService; accounts: Accounts }
 
@@ -22,14 +26,17 @@ export function createApp({ service, accounts }: Options) {
   })
 
   app.use(compress())
-  // The login token is readable by scripts, so only this site's own scripts may run.
-  app.use(secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"], frameAncestors: ["'none'"] } }))
+  app.use(secureHeaders())
+  app.use(async (c, next) => {
+    await next()
+    c.header('Content-Security-Policy', CONTENT_SECURITY_POLICY)
+  })
   app.use('/api/*', bodyLimit({ maxSize: 4096 }))
 
   app.get('/api/health', (c) => c.json({ ok: true }))
 
-  app.get('/api/session', (c) => {
-    const player = accounts.playerFor(tokenOf(c))
+  app.get('/api/session', async (c) => {
+    const player = await accounts.playerFor(tokenOf(c))
     return c.json({ player: player && publicPlayer(player) })
   })
 
@@ -38,27 +45,27 @@ export function createApp({ service, accounts }: Options) {
     return c.json({ token: await accounts.signIn(email, phone) })
   })
 
-  app.post('/api/logout', (c) => {
-    accounts.signOut(tokenOf(c))
+  app.post('/api/logout', async (c) => {
+    await accounts.signOut(tokenOf(c))
     return c.json({ ok: true })
   })
 
   app.use('/api/*', async (c, next) => {
-    const player = accounts.playerFor(tokenOf(c))
+    const player = await accounts.playerFor(tokenOf(c))
     if (!player) return c.json({ error: 'Sign in to play.' }, 401)
     c.set('player', player)
     await next()
   })
 
-  app.put('/api/me', async (c) => c.json({ name: accounts.rename(c.var.player.id, (await textFields(c)).name) }))
-  app.get('/api/overview', (c) => c.json(service.overview(c.var.player.id, c.req.query('today') ?? '')))
-  app.get('/api/games/:key', (c) => c.json(service.open(c.var.player.id, c.req.param('key'))))
-  app.get('/api/games/:key/scores', (c) => c.json(service.scores(c.var.player.id, c.req.param('key'))))
-  app.post('/api/games/:key/replay', (c) => c.json(service.replay(c.var.player.id, c.req.param('key'))))
+  app.put('/api/me', async (c) => c.json({ name: await accounts.rename(c.var.player.id, (await textFields(c)).name) }))
+  app.get('/api/overview', async (c) => c.json(await service.overview(c.var.player.id, c.req.query('today') ?? '')))
+  app.get('/api/games/:key', async (c) => c.json(await service.open(c.var.player.id, c.req.param('key'))))
+  app.get('/api/games/:key/scores', async (c) => c.json(await service.scores(c.var.player.id, c.req.param('key'))))
+  app.post('/api/games/:key/replay', async (c) => c.json(await service.replay(c.var.player.id, c.req.param('key'))))
   app.put('/api/games/:key', async (c) => {
     const input = parseSave(await c.req.json().catch(() => null))
     if (!input) return c.json({ error: 'That save is not valid.' }, 400)
-    return c.json(service.save(c.var.player.id, c.req.param('key'), input))
+    return c.json(await service.save(c.var.player.id, c.req.param('key'), input))
   })
   app.all('/api/*', (c) => c.json({ error: 'Not found.' }, 404))
 

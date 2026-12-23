@@ -18,14 +18,14 @@ export class GameService {
     this.#now = now
   }
 
-  overview(playerId: number, today: string): Overview {
+  async overview(playerId: number, today: string): Promise<Overview> {
     this.#requireCurrentDay(today)
-    const solved = this.#games.solvedKeys(playerId).map(parseKey)
+    const solved = (await this.#games.solvedKeys(playerId)).map(parseKey)
     const levels = solvedLevels(solved)
     const level = nextLevel(levels)
     const days = solved.flatMap((ref) => (ref?.kind === 'daily' ? [dayIndex(ref.date)] : []))
     const key = dailyKey(today)
-    const daily = this.#games.find(playerId, key)
+    const daily = await this.#games.find(playerId, key)
     return {
       daily: { key, number: dailyNumber(today), status: daily?.status ?? 'new', elapsedMs: daily?.elapsedMs ?? 0 },
       level,
@@ -34,15 +34,15 @@ export class GameService {
     }
   }
 
-  open(playerId: number, key: string): OpenGame {
-    const { puzzle } = this.#requirePlayable(playerId, key)
-    return { puzzle, game: this.#games.find(playerId, key) ?? newGame(key, puzzle, null) }
+  async open(playerId: number, key: string): Promise<OpenGame> {
+    const { puzzle } = await this.#requirePlayable(playerId, key)
+    return { puzzle, game: (await this.#games.find(playerId, key)) ?? newGame(key, puzzle, null) }
   }
 
   /** Decides for itself whether the board is solved. A solved game only changes through `replay`. */
-  save(playerId: number, key: string, input: SaveInput): Game {
-    const { puzzle } = this.#requirePlayable(playerId, key)
-    const existing = this.#games.find(playerId, key)
+  async save(playerId: number, key: string, input: SaveInput): Promise<Game> {
+    const { puzzle } = await this.#requirePlayable(playerId, key)
+    const existing = await this.#games.find(playerId, key)
     if (existing?.status === 'solved') return existing
     if (input.board.length !== puzzle.givens.length || !respectsGivens(puzzle, input.board)) {
       throw new RequestError(400, 'That board does not belong to this puzzle.')
@@ -58,34 +58,34 @@ export class GameService {
       status: solved ? 'solved' : 'playing',
       best: solved ? faster(existing?.best ?? null, { ms: elapsedMs, hints: hintsUsed }) : (existing?.best ?? null),
     }
-    this.#games.save(playerId, game)
+    await this.#games.save(playerId, game)
     return game
   }
 
   /** Starts a solved level again and keeps the best time. Daily puzzles get one go. */
-  replay(playerId: number, key: string): OpenGame {
-    const { ref, puzzle } = this.#requirePlayable(playerId, key)
+  async replay(playerId: number, key: string): Promise<OpenGame> {
+    const { ref, puzzle } = await this.#requirePlayable(playerId, key)
     if (ref.kind === 'daily') throw new RequestError(403, 'The daily puzzle can only be played once.')
-    const existing = this.#games.find(playerId, key)
+    const existing = await this.#games.find(playerId, key)
     if (existing?.status !== 'solved') throw new RequestError(400, 'Finish this level before playing it again.')
     const game = newGame(key, puzzle, existing.best)
-    this.#games.save(playerId, game)
+    await this.#games.restart(playerId, game)
     return { puzzle, game }
   }
 
-  scores(playerId: number, key: string): Scores {
-    this.#requirePlayable(playerId, key)
-    const all = this.#games.bestRuns(key).map(
+  async scores(playerId: number, key: string): Promise<Scores> {
+    await this.#requirePlayable(playerId, key)
+    const all = (await this.#games.bestRuns(key)).map(
       (run, i): Score => ({ rank: i + 1, name: run.name, ms: run.ms, hints: run.hints, you: run.playerId === playerId }),
     )
     return { top: all.slice(0, TOP), you: all.find((score) => score.you) ?? null, players: all.length }
   }
 
-  #requirePlayable(playerId: number, key: string): { ref: PuzzleRef; puzzle: Puzzle } {
+  async #requirePlayable(playerId: number, key: string): Promise<{ ref: PuzzleRef; puzzle: Puzzle }> {
     const ref = parseKey(key)
     if (!ref) throw new RequestError(404, 'There is no such puzzle.')
     if (ref.kind === 'daily') this.#requireCurrentDay(ref.date)
-    else if (!isOpen(ref.level, nextLevel(solvedLevels(this.#games.solvedKeys(playerId).map(parseKey))))) {
+    else if (!isOpen(ref.level, nextLevel(solvedLevels((await this.#games.solvedKeys(playerId)).map(parseKey))))) {
       throw new RequestError(403, 'Finish the level before this one first.')
     }
     return { ref, puzzle: puzzleFor(ref) }

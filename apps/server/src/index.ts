@@ -2,8 +2,9 @@ import { serve } from '@hono/node-server'
 import { Accounts } from './accounts.ts'
 import { createApp } from './app.ts'
 import { readConfig, type Config } from './config.ts'
-import { openDatabase } from './database.ts'
-import { SqliteGameRepository } from './games.ts'
+import { createTables, openPostgres } from './database.ts'
+import { PostgresGameRepository } from './games.ts'
+import { openLocal } from './localDatabase.ts'
 import { GameService } from './service.ts'
 
 let config: Config
@@ -15,9 +16,10 @@ try {
 }
 
 const { port, database, invited } = config
-const db = openDatabase(database)
+const db = 'url' in database ? openPostgres(database.url, database.ca) : await openLocal(database.folder)
+await createTables(db)
 const app = createApp({
-  service: new GameService(new SqliteGameRepository(db)),
+  service: new GameService(new PostgresGameRepository(db)),
   accounts: new Accounts({ db, invited }),
 })
 
@@ -25,9 +27,9 @@ const server = serve({ fetch: app.fetch, port }, () => console.log(`Tango is on 
 
 // Hosts stop the app with SIGTERM. Closing the database first leaves its file tidy.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
+  process.once(signal, async () => {
     server.close()
-    db.close()
+    await db.close()
     process.exit(0)
   })
 }

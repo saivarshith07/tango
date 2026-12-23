@@ -27,7 +27,7 @@ One repo with npm workspaces. Run every command from the top folder.
 - **Puzzles** aren't stored. Each one is generated from its name (`level:7`, `daily:2026-12-23`), so it is always
   the same puzzle for everyone. There are 99,999 levels. Changing `packages/shared/src/generator.ts` changes existing puzzles,
   including half-finished ones.
-- **Progress** is one row per player and puzzle in SQLite: board, time, hints, and the best run. A player's level is
+- **Progress** is one row per player and puzzle in Postgres: board, time, hints, and the best run. A player's level is
   their highest solved level plus one, and the streak comes from solved daily puzzles, so neither can drift out of step.
 - **Levels** open one by one, but the first medium (11) and hard (31) levels are always open, so nobody has to start
   with the easy ones. Skipped levels stay open.
@@ -36,31 +36,32 @@ One repo with npm workspaces. Run every command from the top folder.
   The browser keeps the login token in `localStorage`, and it lasts 180 days.
 - **Scores** rank each puzzle by best time. A hint adds 15 seconds. Players see each other's names, never emails.
 - **The server decides** whether a board is solved and which levels are open.
-- To use another database, write a second `GameRepository` and replace the SQL in `accounts.ts`.
 
-Locally, anyone can sign in with any email.
+Locally, anyone can sign in with any email, and the database is a folder on your computer (`data/local-db`). It is real
+Postgres running inside Node, so there is nothing to install.
 
 ## Deploy
 
-Any host that runs a Dockerfile and has a persistent disk will do. The Dockerfile has not been tried yet.
-
-Settings go in the host's environment. To try them locally, copy `.env.example` to `.env`.
+The site runs free on Vercel, with a free Supabase database. Each push to `main` deploys. Vercel runs
+`npm run build:vercel`, which makes any missing tables and writes the pages and the API to `.vercel/output`.
 
 | Setting | Value |
 | --- | --- |
+| `DATABASE_URL` | Required. Supabase's "Transaction pooler" connection string. |
+| `DATABASE_CA` | Supabase's certificate, so the server knows it is really talking to Supabase. |
 | `TANGO_INVITED_EMAILS` | Required. Who may sign in, separated by commas. Removing someone signs them out. |
-| `TANGO_DB` | Database file. The Dockerfile uses `/data/tango.db`, so mount the disk at `/data`. |
-| `PORT` | Defaults to 8787. |
 
-Serve the site over HTTPS, or phone numbers and login tokens travel unprotected. Without a persistent disk, progress is
-lost on every deploy.
+The tables are in a schema called `tango`, because Supabase puts the `public` one on the internet. The function runs in
+Mumbai (`REGION` in `apps/server/buildVercel.ts`), so make the Supabase project there too.
 
 ## Limits
 
+- Supabase pauses a free project after about a week without visits. Resume it from its dashboard; nothing is lost.
+  Free projects have no automatic backups.
 - Nobody checks that an email or phone number is really yours. Whoever signs in first with an invited email gets it, and
   anyone who knows both can sign in as you. That's fine for a game among friends, not for anything private.
 - If someone changes their number, clear the old one and their next sign-in sets the new one:
-  `UPDATE players SET phone_hash = NULL WHERE email = 'them@example.com';`
+  `UPDATE tango.players SET phone_hash = NULL WHERE email = 'them@example.com';`
 - Times are measured in the browser, so a determined player could fake one.
 - If the same game is open on two devices, the last move wins.
 - Undo history is lost on reload. The board, time and hint count are kept.

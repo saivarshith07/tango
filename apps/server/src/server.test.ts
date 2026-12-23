@@ -1,16 +1,13 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { puzzleFor } from '@tango/shared/catalog'
 import { solveByLogic } from '@tango/shared/solver'
 import type { Board, Game, Overview, Scores } from '@tango/shared/types'
 import { Accounts } from './accounts.ts'
 import { createApp } from './app.ts'
 import { readConfig } from './config.ts'
-import { openDatabase } from './database.ts'
-import { SqliteGameRepository } from './games.ts'
+import { createTables, type Database } from './database.ts'
+import { PostgresGameRepository } from './games.ts'
+import { openLocal } from './localDatabase.ts'
 import { GameService, streaks } from './service.ts'
 
 const TODAY = '2026-12-23'
@@ -20,16 +17,24 @@ const solutionOf = (n: number) => solveByLogic(level(n))!
 
 let app: ReturnType<typeof createApp>
 let clock: number
+let db: Database
 
-function start({ db = ':memory:', invited = null as string[] | null } = {}) {
-  const database = openDatabase(db)
+/** Starts the server. Starting again keeps the data, like a restart does. */
+function start({ invited = null as string[] | null } = {}) {
   app = createApp({
-    service: new GameService(new SqliteGameRepository(database), () => new Date(clock)),
-    accounts: new Accounts({ db: database, invited: invited && new Set(invited), now: () => clock }),
+    service: new GameService(new PostgresGameRepository(db), () => new Date(clock)),
+    accounts: new Accounts({ db, invited: invited && new Set(invited), now: () => clock }),
   })
 }
 
-beforeEach(() => {
+beforeAll(async () => {
+  db = await openLocal()
+  await createTables(db)
+  await createTables(db) // Every deploy runs it again.
+})
+
+beforeEach(async () => {
+  await db.query('TRUNCATE tango.players, tango.sessions, tango.games, tango.login_tries')
   clock = Date.parse(`${TODAY}T10:00:00Z`)
   start()
 })
@@ -127,53 +132,45 @@ describe('signing in', () => {
   })
 
   it('keeps no readable phone number', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
-    start({ db: join(dir, 'tango.db') })
     await signIn('asha@example.com')
-    const rows = new DatabaseSync(join(dir, 'tango.db')).prepare('SELECT * FROM players').all()
+    const rows = await db.query('SELECT * FROM tango.players')
     expect(rows).toHaveLength(1)
     expect(JSON.stringify(rows)).not.toContain('9876543210')
-    rmSync(dir, { recursive: true })
   })
 
-  it('lets players from the emailed-code days set a number', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
-    const db = join(dir, 'tango.db')
-    const old = new DatabaseSync(db)
-    old.exec(`CREATE TABLE players (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT,
-        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP) STRICT;
-      CREATE TABLE login_codes (email TEXT PRIMARY KEY) STRICT;
-      INSERT INTO players (email, name) VALUES ('asha@example.com', 'Asha')`)
-    old.close()
-    start({ db })
-    const token = await signIn('asha@example.com')
-    expect(await (await call('GET', '/session', token)).json()).toMatchObject({ player: { name: 'Asha' } })
-    expect((await login('asha@example.com', '9000000000')).status).toBe(401)
-    rmSync(dir, { recursive: true })
+  it('lets a player whose number was cleared set a new one', async () => {
+    await signIn('asha@example.com', 'Asha')
+    await db.query('UPDATE tango.players SET phone_hash = NULL')
+    const both = await Promise.all([login('asha@example.com', '9111111111'), login('asha@example.com', '9000000000')])
+    expect(both.map((response) => response.status).sort()).toEqual([200, 401])
+    expect(await db.query('SELECT name FROM tango.players')).toEqual([{ name: 'Asha' }])
+  })
+
+  it('counts tries made at the same moment, on every copy of the server', async () => {
+    await signIn('asha@example.com')
+    const guess = (i: number) => {
+      if (i === 10) start()
+      return login('asha@example.com', `90000000${10 + i}`)
+    }
+    const all = await Promise.all(Array.from({ length: 20 }, (_, i) => guess(i)))
+    expect(all.filter((response) => response.status === 401)).toHaveLength(9)
   })
 
   it('ends the session of someone taken off the list', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
-    const db = join(dir, 'tango.db')
-    start({ db, invited: ['asha@example.com'] })
+    start({ invited: ['asha@example.com'] })
     const token = await signIn('asha@example.com')
-    start({ db, invited: ['ben@example.com'] })
+    start({ invited: ['ben@example.com'] })
     expect((await call('GET', '/games/level:1', token)).status).toBe(401)
-    rmSync(dir, { recursive: true })
   })
 
   it('keeps you signed in for 180 days, across restarts', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
-    const db = join(dir, 'tango.db')
-    start({ db })
     const token = await signIn('asha@example.com', 'Asha')
     const player = async () => ((await (await call('GET', '/session', token)).json()) as { player: unknown }).player
     clock += 179 * 86_400_000
-    start({ db })
+    start()
     expect(await player()).toMatchObject({ name: 'Asha' })
     clock += 2 * 86_400_000
     expect(await player()).toBeNull()
-    rmSync(dir, { recursive: true })
   })
 
   it('signs out', async () => {
@@ -285,6 +282,15 @@ describe('playing again', () => {
     expect((await scores(asha)).you).toMatchObject({ ms: 3000, hints: 2 })
   })
 
+  it('never lets a late save undo a solved game', async () => {
+    const games = new PostgresGameRepository(db)
+    const [{ id }] = await db.query<{ id: number }>('SELECT id FROM tango.players')
+    await save(asha, 'level:1', solutionOf(1), 5000)
+    const late: Game = { key: 'level:1', board: level(1).givens, elapsedMs: 4000, hintsUsed: 0, status: 'playing', best: null }
+    await games.save(id, late)
+    expect(await games.find(id, 'level:1')).toMatchObject({ status: 'solved', best: { ms: 5000 } })
+  })
+
   it('refuses unfinished levels and the daily puzzle', async () => {
     expect((await replay()).status).toBe(400)
     await save(asha, DAILY, solveByLogic(puzzleFor({ kind: 'daily', date: TODAY }))!)
@@ -328,34 +334,6 @@ describe('scores', () => {
   })
 })
 
-describe('games from before there were players', () => {
-  it('go to the first player to sign in, and only to them', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
-    const db = join(dir, 'tango.db')
-    const old = new DatabaseSync(db)
-    old.exec(`CREATE TABLE games (key TEXT PRIMARY KEY, board TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
-      hints_used INTEGER NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP) STRICT`)
-    const add = old.prepare('INSERT INTO games (key, board, elapsed_ms, hints_used, status) VALUES (?, ?, ?, ?, ?)')
-    add.run('level:1', solutionOf(1).join(''), 7000, 1, 'solved')
-    add.run('level:2', level(2).givens.join(''), 3000, 0, 'playing')
-    old.close()
-
-    start({ db })
-    start({ db }) // A second restart before anyone signs in must not lose them.
-    const asha = await signIn('asha@example.com', 'Asha')
-    const ben = await signIn('ben@example.com', 'Ben')
-    expect((await overview(asha)).level).toBe(2)
-    expect((await scores(asha)).you).toMatchObject({ ms: 7000, hints: 1 })
-    const { game } = (await (await call('GET', '/games/level:2', asha)).json()) as { game: Game }
-    expect(game).toMatchObject({ elapsedMs: 3000, status: 'playing', best: null })
-    expect((await overview(ben)).level).toBe(1)
-
-    start({ db })
-    expect((await overview(asha)).level).toBe(2)
-    rmSync(dir, { recursive: true })
-  })
-})
-
 it('never lets a browser keep an old copy of the page', async () => {
   for (const path of ['/', '/assets/gone-after-a-deploy.js']) {
     expect((await app.request(path)).headers.get('cache-control')).toBe('no-cache')
@@ -363,9 +341,14 @@ it('never lets a browser keep an old copy of the page', async () => {
 })
 
 describe('settings', () => {
-  const live = { NODE_ENV: 'production', TANGO_INVITED_EMAILS: 'Asha@example.com, ben@example.com' }
+  const live = {
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgres://example',
+    TANGO_INVITED_EMAILS: 'Asha@example.com, ben@example.com',
+  }
 
-  it('needs a guest list in production', () => {
+  it('needs a guest list and a database in production', () => {
+    expect(() => readConfig({ ...live, DATABASE_URL: '' })).toThrow(/DATABASE_URL/)
     expect(readConfig(live)).toMatchObject({ invited: new Set(['asha@example.com', 'ben@example.com']) })
     expect(() => readConfig({ ...live, TANGO_INVITED_EMAILS: ' ' })).toThrow(/TANGO_INVITED_EMAILS/)
   })

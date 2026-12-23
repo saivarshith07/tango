@@ -18,10 +18,13 @@
     "build": "vite build apps/web",
     "start": "node --env-file-if-exists=.env apps/server/src/index.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:vercel": "node apps/server/buildVercel.ts"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "concurrently": "^10.1.0",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
