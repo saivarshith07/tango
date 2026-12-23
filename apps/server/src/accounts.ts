@@ -33,10 +33,22 @@ export class Accounts {
     this.#now = now
   }
 
-  /** Returns a new session token, creating the player on their first visit. */
-  async signIn(emailInput: string, phoneInput: string): Promise<string> {
-    const email = normalEmail(emailInput)
-    if (!email) throw new RequestError(400, "That doesn't look like an email address.")
+  /** The first step of signing in: says whether this email has an account yet. Refuses emails that aren't invited. */
+  async lookUp(emailInput: string): Promise<{ known: boolean; name: string | null }> {
+    const email = await this.#invitedEmail(emailInput)
+    const [player] = await this.#db.query<{ name: string | null; phone_hash: string | null }>(
+      'SELECT name, phone_hash FROM tango.players WHERE email = $1',
+      [email],
+    )
+    return { known: Boolean(player?.phone_hash), name: player?.name ?? null }
+  }
+
+  /**
+   * Returns a new session token. A first sign-in creates the player, with the
+   * name and starting difficulty from `setup` when the sign-in page sent them.
+   */
+  async signIn(emailInput: string, phoneInput: string, setup?: { name: string; start: string }): Promise<string> {
+    const email = await this.#invitedEmail(emailInput)
     const phone = normalPhone(phoneInput)
     if (!phone) throw new RequestError(400, "That doesn't look like a phone number.")
     if ((await this.#countTry(email)) > MAX_TRIES) {
@@ -48,23 +60,30 @@ export class Accounts {
       [email],
     )
     const known = player?.phone_hash
-    const matches = known ? await isSamePhone(phone, known) : true
-    const phoneHash = known ?? (await hashPhone(phone))
-    if (!matches || !(await this.#isInvited(email))) throw noMatch()
+    if (known && !(await isSamePhone(phone, known))) throw wrongPhone()
+    const fresh = known
+      ? null
+      : { phoneHash: await hashPhone(phone), name: setup ? tidyName(setup.name) : null, startLevel: startLevelOf(setup?.start) }
 
     const token = randomBytes(32).toString('hex')
     await this.#db.transaction(async (db) => {
-      const added = await db.query(
-        'INSERT INTO tango.players (email, phone_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
-        [email, phoneHash],
-      )
-      if (!added.length && !known) {
-        // Refuses if someone else set the number while this sign-in was being checked.
-        const set = await db.query(
-          'UPDATE tango.players SET phone_hash = $1 WHERE email = $2 AND phone_hash IS NULL RETURNING id',
-          [phoneHash, email],
+      if (fresh) {
+        const values = [email, fresh.phoneHash, fresh.name, fresh.startLevel]
+        const added = await db.query(
+          `INSERT INTO tango.players (email, phone_hash, name, start_level) VALUES ($1, $2, $3, $4::integer)
+           ON CONFLICT DO NOTHING RETURNING id`,
+          values,
         )
-        if (!set.length) throw noMatch()
+        // Someone whose number was cleared sets a new one. Refuses if another sign-in set it a moment ago.
+        const reset = added.length
+          ? added
+          : await db.query(
+              `UPDATE tango.players SET phone_hash = $2, name = COALESCE($3, name),
+                 start_level = COALESCE(start_level, $4::integer)
+               WHERE email = $1 AND phone_hash IS NULL RETURNING id`,
+              values,
+            )
+        if (!reset.length) throw wrongPhone()
       }
       await db.query('DELETE FROM tango.sessions WHERE expires_at < $1', [this.#now()])
       await db.query(
@@ -93,15 +112,21 @@ export class Accounts {
 
   /** `start` is the difficulty a new player begins at. It is asked once, so a later answer changes nothing. */
   async rename(playerId: number, input: string, start = ''): Promise<string> {
-    const name = input.replace(/[\p{C}\s]+/gu, ' ').trim()
-    if (!name || name.length > MAX_NAME) throw new RequestError(400, `Pick a name of 1 to ${MAX_NAME} characters.`)
-    if (start && !(start in FIRST_LEVEL)) throw new RequestError(400, 'Pick easy, medium or hard.')
-    const startLevel = start ? FIRST_LEVEL[start as Difficulty] : null
+    const name = tidyName(input)
     await this.#db.query(
       'UPDATE tango.players SET name = $1, start_level = COALESCE(start_level, $3::integer) WHERE id = $2',
-      [name, playerId, startLevel],
+      [name, playerId, startLevelOf(start)],
     )
     return name
+  }
+
+  async #invitedEmail(input: string): Promise<string> {
+    const email = normalEmail(input)
+    if (!email) throw new RequestError(400, "That doesn't look like an email address.")
+    if (!(await this.#isInvited(email))) {
+      throw new RequestError(403, "This email isn't invited. Ask the person who runs Tango to add it.")
+    }
+    return email
   }
 
   /** Counted in the database, because a host may run several copies of the server at once. */
@@ -161,9 +186,18 @@ export function normalPhone(input: string): string | null {
   return digits.length >= 7 && digits.length <= 15 ? digits.slice(-10) : null
 }
 
-/** One message for a wrong number and an uninvited email, so the guest list stays private. */
-const noMatch = () =>
-  new RequestError(401, "That email and phone number don't match, or the email isn't invited.")
+const wrongPhone = () => new RequestError(401, "That phone number doesn't match this email.")
+
+function tidyName(input: string): string {
+  const name = input.replace(/[\p{C}\s]+/gu, ' ').trim()
+  if (!name || name.length > MAX_NAME) throw new RequestError(400, `Pick a name of 1 to ${MAX_NAME} characters.`)
+  return name
+}
+
+function startLevelOf(start = ''): number | null {
+  if (start && !(start in FIRST_LEVEL)) throw new RequestError(400, 'Pick easy, medium or hard.')
+  return start ? FIRST_LEVEL[start as Difficulty] : null
+}
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 

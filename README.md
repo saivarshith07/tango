@@ -32,10 +32,10 @@ One repo with npm workspaces. Run every command from the top folder.
 - **Levels** open one by one, but the first medium (11) and hard (31) levels are always open, so nobody has to start
   with the easy ones. New players say how well they know the game and start at level 1, 11 or 31. Skipped levels stay
   open and unsolved.
-- **Signing in** takes an email and a phone number (`accounts.ts`). The email is the player; the number works as
-  their password. The first sign-in for an email sets its number, and
-  after that it has to match. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed.
-  The browser keeps the login token in `localStorage`, and it lasts 180 days.
+- **Signing in** starts with the email (`accounts.ts`). A new player then sets up their account on one page: name,
+  phone number and how well they know the game. A returning player types only their phone number, which works as their
+  password. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed. The browser keeps the
+  login token in `localStorage`, and it lasts 180 days.
 - **Scores** rank each puzzle by best time. A hint adds 15 seconds. Players see each other's names, never emails.
 - **The server decides** whether a board is solved and which levels are open.
 
@@ -61,6 +61,8 @@ Mumbai (`REGION` in `apps/server/buildVercel.ts`), so make the Supabase project 
 
 - Supabase pauses a free project after about a week without visits. Resume it from its dashboard; nothing is lost.
   Free projects have no automatic backups.
+- Typing an email on the sign-in page shows whether it is invited and whether it has an account, and a joined
+  player's name.
 - Nobody checks that an email or phone number is really yours. Whoever signs in first with an invited email gets it, and
   anyone who knows both can sign in as you. That's fine for a game among friends, not for anything private.
 - If someone changes their number, clear the old one and their next sign-in sets the new one:

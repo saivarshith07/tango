@@ -41,9 +41,12 @@ export function createApp({ service, accounts }: Options) {
     return c.json({ player: player && { email: player.email, name: player.name, admin: accounts.isAdmin(player.email) } })
   })
 
+  app.post('/api/login/check', async (c) => c.json(await accounts.lookUp((await textFields(c)).email)))
+
   app.post('/api/login', async (c) => {
-    const { email, phone } = await textFields(c)
-    return c.json({ token: await accounts.signIn(email, phone) })
+    const { email, phone, name, start } = await textFields(c)
+    const setup = name || start ? { name, start } : undefined
+    return c.json({ token: await accounts.signIn(email, phone, setup) })
   })
 
   app.post('/api/logout', async (c) => {

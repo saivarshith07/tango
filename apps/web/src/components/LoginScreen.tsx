@@ -1,48 +1,104 @@
-import { useState, type SubmitEvent } from 'react'
-import { api } from '../lib/api.ts'
+import { useState, type ReactNode, type SubmitEvent } from 'react'
+import type { Difficulty } from '@tango/shared/generator'
+import { api, type FoundEmail } from '../lib/api.ts'
+import { nameFromEmail } from '../lib/format.ts'
 import { useAction } from '../lib/useAction.ts'
+import { SkillChoice } from './SkillChoice.tsx'
 
+type Found = FoundEmail & { email: string }
+type StepProps = { found: Found; onBack: () => void; onSignedIn: () => void }
+
+/** Email first. A new player then sets up their account; a returning one only types their phone number. */
 export function LoginScreen({ onSignedIn }: { onSignedIn: () => void }) {
-  const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
-  const { run, busy, error } = useAction()
+  const [found, setFound] = useState<Found | null>(null)
+  if (!found) return <EmailStep onFound={setFound} />
+  const Step = found.known ? ReturnStep : SetupStep
+  return <Step found={found} onBack={() => setFound(null)} onSignedIn={onSignedIn} />
+}
 
+function EmailStep({ onFound }: { onFound: (found: Found) => void }) {
+  const [email, setEmail] = useState('')
+  const { run, busy, error } = useAction()
   const submit = (event: SubmitEvent) => {
     event.preventDefault()
-    void run(async () => {
-      await api.login(email, phone)
-      onSignedIn()
-    })
+    void run(async () => onFound({ email: email.trim(), ...(await api.checkEmail(email)) }))
   }
-
   return (
-    <main className="slate start">
-      <img src="/icon.svg" alt="" width="128" height="128" />
-      <h1>Tango</h1>
+    <Gate title="Tango" note="Sign in or join with your email.">
       <form className="actions" onSubmit={submit}>
         <label htmlFor="email">Email</label>
-        <input
-          id="email"
-          type="email"
-          autoComplete="email"
-          autoFocus
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-        />
-        <label htmlFor="phone">Phone number</label>
-        <input
-          id="phone"
-          type="tel"
-          autoComplete="tel"
-          value={phone}
-          onChange={(event) => setPhone(event.target.value)}
-        />
-        <p>First time here? This sets up your account. Use the same two next time.</p>
+        <input id="email" type="email" autoComplete="email" autoFocus value={email} onChange={(event) => setEmail(event.target.value)} />
         {error && <p role="alert">{error}</p>}
-        <button className="pill light" disabled={busy || !email.trim() || !phone.trim()}>
-          Sign in
+        <button className="pill light" disabled={busy || !email.trim()}>
+          Continue
         </button>
       </form>
-    </main>
+    </Gate>
   )
 }
+
+function ReturnStep({ found, onBack, onSignedIn }: StepProps) {
+  const [phone, setPhone] = useState('')
+  const { run, busy, error } = useAction()
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault()
+    void run(() => api.login(found.email, phone).then(onSignedIn))
+  }
+  return (
+    <Gate title={found.name ? `Welcome back, ${found.name}` : 'Welcome back'} note={found.email}>
+      <form className="actions" onSubmit={submit}>
+        <label htmlFor="phone">Your phone number</label>
+        <input id="phone" type="tel" autoComplete="tel" autoFocus value={phone} onChange={(event) => setPhone(event.target.value)} />
+        {error && <p role="alert">{error}</p>}
+        <button className="pill light" disabled={busy || !phone.trim()}>
+          Sign in
+        </button>
+        <BackLink onBack={onBack} />
+      </form>
+    </Gate>
+  )
+}
+
+function SetupStep({ found, onBack, onSignedIn }: StepProps) {
+  const [name, setName] = useState(found.name ?? nameFromEmail(found.email))
+  const [phone, setPhone] = useState('')
+  const [start, setStart] = useState<Difficulty>('easy')
+  const { run, busy, error } = useAction()
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault()
+    void run(() => api.login(found.email, phone, { name, start }).then(onSignedIn))
+  }
+  return (
+    <Gate title="Welcome to Tango" note={`Set up your account for ${found.email}.`}>
+      <form className="actions" onSubmit={submit}>
+        <label htmlFor="name">Name</label>
+        <input id="name" autoComplete="nickname" maxLength={24} value={name} onChange={(event) => setName(event.target.value)} />
+        <p>Other players see it next to your times.</p>
+        <label htmlFor="phone">Phone number</label>
+        <input id="phone" type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} />
+        <p>You'll sign in with this number next time.</p>
+        <SkillChoice value={start} onChange={setStart} />
+        {error && <p role="alert">{error}</p>}
+        <button className="pill light" disabled={busy || !name.trim() || !phone.trim()}>
+          Start playing
+        </button>
+        <BackLink onBack={onBack} />
+      </form>
+    </Gate>
+  )
+}
+
+const Gate = ({ title, note, children }: { title: string; note: string; children: ReactNode }) => (
+  <main className="slate start">
+    <img src="/icon.svg" alt="" width="96" height="96" />
+    <h1>{title}</h1>
+    <p className="tagline">{note}</p>
+    {children}
+  </main>
+)
+
+const BackLink = ({ onBack }: { onBack: () => void }) => (
+  <button type="button" className="link" onClick={onBack}>
+    Use another email
+  </button>
+)

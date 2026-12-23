@@ -123,13 +123,38 @@ describe('signing in', () => {
     expect((await login('asha@example.com')).status).toBe(200)
   })
 
-  it('answers an uninvited email just like a wrong number', async () => {
+  it('says which is wrong: an uninvited email, or the phone number', async () => {
     start({ admin: 'asha@example.com' })
     await signIn('asha@example.com')
     const stranger = await login('stranger@example.com')
     const wrong = await login('asha@example.com', '9000000000')
-    expect([stranger.status, await stranger.json()]).toEqual([wrong.status, await wrong.json()])
-    expect(stranger.status).toBe(401)
+    expect([stranger.status, await stranger.json()]).toEqual([403, { error: expect.stringContaining("isn't invited") }])
+    expect([wrong.status, await wrong.json()]).toEqual([401, { error: expect.stringContaining("doesn't match") }])
+  })
+
+  it('checks the email first: new, returning, or not invited', async () => {
+    start({ admin: 'asha@example.com' })
+    const check = (email: string) => call('POST', '/login/check', '', { email })
+    expect(await (await check(' Asha@Example.com ')).json()).toEqual({ known: false, name: null })
+    await signIn('asha@example.com', 'Asha')
+    expect(await (await check('asha@example.com')).json()).toEqual({ known: true, name: 'Asha' })
+    expect((await check('stranger@example.com')).status).toBe(403)
+    expect((await check('asha')).status).toBe(400)
+  })
+
+  it('sets up the name and starting level with the first sign-in', async () => {
+    const join = (email: string, name: string, start: string) => call('POST', '/login', '', { email, phone: PHONE, name, start })
+    const ben = await tokenFrom(await join('ben@example.com', ' Ben ', 'medium'))
+    expect(await (await call('GET', '/session', ben)).json()).toMatchObject({ player: { name: 'Ben' } })
+    expect((await overview(ben)).level).toBe(11)
+
+    expect((await join('cara@example.com', ' ', 'easy')).status).toBe(400)
+    expect((await join('cara@example.com', 'Cara', 'expert')).status).toBe(400)
+    expect(await db.query('SELECT email FROM tango.players')).toEqual([{ email: 'ben@example.com' }])
+
+    const again = await tokenFrom(await join('ben@example.com', 'Someone else', 'hard')) // Only a first sign-in sets these.
+    expect(await (await call('GET', '/session', again)).json()).toMatchObject({ player: { name: 'Ben' } })
+    expect((await overview(again)).level).toBe(11)
   })
 
   it('keeps no readable phone number', async () => {
@@ -190,7 +215,7 @@ describe('invites', () => {
   const invite = (email: string, token = admin) => call('POST', '/friends', token, { email })
 
   it('lets only invited people in, once the admin adds them', async () => {
-    expect((await login('ben@example.com')).status).toBe(401)
+    expect((await login('ben@example.com')).status).toBe(403)
     expect(await (await invite(' Ben@Example.com ')).json()).toEqual([
       { email: 'asha@example.com', name: 'Asha', joined: true, admin: true },
       { email: 'ben@example.com', name: null, joined: false, admin: false },
@@ -206,7 +231,7 @@ describe('invites', () => {
     const left = (await (await call('POST', '/friends/remove', admin, { email: 'ben@example.com' })).json()) as Friend[]
     expect(left.map((friend) => friend.email)).toEqual(['asha@example.com'])
     expect((await call('GET', '/games/level:1', ben)).status).toBe(401)
-    expect((await login('ben@example.com')).status).toBe(401)
+    expect((await login('ben@example.com')).status).toBe(403)
     expect((await scores(admin)).top.map((score) => score.name)).toEqual(['Ben'])
   })
 
@@ -221,7 +246,7 @@ describe('invites', () => {
     expect((await call('GET', '/friends', ben)).status).toBe(403)
     expect((await invite('cara@example.com', ben)).status).toBe(403)
     expect((await call('POST', '/friends/remove', ben, { email: 'asha@example.com' })).status).toBe(403)
-    expect((await login('cara@example.com')).status).toBe(401)
+    expect((await login('cara@example.com')).status).toBe(403)
     const isAdmin = async (token: string) =>
       ((await (await call('GET', '/session', token)).json()) as { player: { admin: boolean } }).player.admin
     expect([await isAdmin(admin), await isAdmin(ben)]).toEqual([true, false])
