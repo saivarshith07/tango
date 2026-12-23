@@ -30,14 +30,17 @@ One repo with npm workspaces. Run every command from the top folder.
 - **Progress** is one row per player and puzzle in Postgres: board, time, hints, and the best run. A player's level is
   their highest solved level plus one, and the streak comes from solved daily puzzles, so neither can drift out of step.
 - **Levels** open one by one, but the first medium (11) and hard (31) levels are always open, so nobody has to start
-  with the easy ones. Skipped levels stay open.
-- **Signing in** takes an email and a phone number (`accounts.ts`). The first sign-in for an email sets its number, and
+  with the easy ones. New players say how well they know the game and start at level 1, 11 or 31. Skipped levels stay
+  open and unsolved.
+- **Signing in** takes an email and a phone number (`accounts.ts`). The email is the player; the number works as
+  their password. The first sign-in for an email sets its number, and
   after that it has to match. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed.
   The browser keeps the login token in `localStorage`, and it lasts 180 days.
 - **Scores** rank each puzzle by best time. A hint adds 15 seconds. Players see each other's names, never emails.
 - **The server decides** whether a board is solved and which levels are open.
 
-Locally, anyone can sign in with any email, and the database is a folder on your computer (`data/local-db`). It is real
+Online, Tango is invite-only: the admin adds friends' emails on the Friends page, and removing one signs them out at
+once. No message is sent, so share the link yourself. Locally, anyone can sign in with any email, and the database is a folder on your computer (`data/local-db`). It is real
 Postgres running inside Node, so there is nothing to install.
 
 ## Deploy
@@ -49,7 +52,7 @@ The site runs free on Vercel, with a free Supabase database. Each push to `main`
 | --- | --- |
 | `DATABASE_URL` | Required. Supabase's "Transaction pooler" connection string. |
 | `DATABASE_CA` | Supabase's certificate, so the server knows it is really talking to Supabase. |
-| `TANGO_INVITED_EMAILS` | Required. Who may sign in, separated by commas. Removing someone signs them out. |
+| `TANGO_ADMIN_EMAIL` | Required. Your own email. You can always sign in, and you invite everyone else. |
 
 The tables are in a schema called `tango`, because Supabase puts the `public` one on the internet. The function runs in
 Mumbai (`REGION` in `apps/server/buildVercel.ts`), so make the Supabase project there too.

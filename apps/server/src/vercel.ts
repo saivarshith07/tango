@@ -7,13 +7,13 @@ import { PostgresGameRepository } from './games.ts'
 import { GameService } from './service.ts'
 
 /** The API as a Vercel function. The tables are made during the build, so starting stays quick. */
-const { database, invited } = readConfig({ ...process.env, NODE_ENV: 'production' })
+const { database, admin } = readConfig({ ...process.env, NODE_ENV: 'production' })
 if (!('url' in database)) throw new Error('Set DATABASE_URL.')
 
 const db = openPostgres(database.url, database.ca)
 const app = createApp({
   service: new GameService(new PostgresGameRepository(db)),
-  accounts: new Accounts({ db, invited }),
+  accounts: new Accounts({ db, admin }),
 })
 
 export default getRequestListener(app.fetch)

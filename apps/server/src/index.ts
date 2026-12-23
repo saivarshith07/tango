@@ -15,12 +15,12 @@ try {
   process.exit(1)
 }
 
-const { port, database, invited } = config
+const { port, database, admin } = config
 const db = 'url' in database ? openPostgres(database.url, database.ca) : await openLocal(database.folder)
 await createTables(db)
 const app = createApp({
   service: new GameService(new PostgresGameRepository(db)),
-  accounts: new Accounts({ db, invited }),
+  accounts: new Accounts({ db, admin }),
 })
 
 const server = serve({ fetch: app.fetch, port }, () => console.log(`Tango is on http://localhost:${port}`))

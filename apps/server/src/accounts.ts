@@ -1,6 +1,8 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import type { Player } from '@tango/shared/types'
+import { FIRST_LEVEL } from '@tango/shared/catalog'
+import type { Difficulty } from '@tango/shared/generator'
+import type { Friend, Player } from '@tango/shared/types'
 import type { Database } from './database.ts'
 import { RequestError } from './errors.ts'
 
@@ -10,23 +12,24 @@ const MAX_TRIES = 10
 const TRIES_WINDOW_MS = 15 * MINUTE
 const MAX_NAME = 24
 
-export type SignedIn = Player & { id: number }
+export type SignedIn = Omit<Player, 'admin'> & { id: number; startLevel: number }
 
-/** `invited` is null when anyone may sign in, which only local development allows. */
-type Options = { db: Database; invited: Set<string> | null; now?: () => number }
+/** `admin` runs the guest list. Without one anyone may sign in, which only local development allows. */
+type Options = { db: Database; admin: string | null; now?: () => number }
 
 /**
  * Players sign in with their email and phone number. The first sign-in for an
- * email sets its number; after that the number has to match.
+ * email sets its number; after that the number has to match. An email is one
+ * player: a different number does not make a second account.
  */
 export class Accounts {
   readonly #db: Database
-  readonly #invited: Set<string> | null
+  readonly #admin: string | null
   readonly #now: () => number
 
-  constructor({ db, invited, now = Date.now }: Options) {
+  constructor({ db, admin, now = Date.now }: Options) {
     this.#db = db
-    this.#invited = invited
+    this.#admin = admin
     this.#now = now
   }
 
@@ -47,7 +50,7 @@ export class Accounts {
     const known = player?.phone_hash
     const matches = known ? await isSamePhone(phone, known) : true
     const phoneHash = known ?? (await hashPhone(phone))
-    if (!matches || !this.#isInvited(email)) throw noMatch()
+    if (!matches || !(await this.#isInvited(email))) throw noMatch()
 
     const token = randomBytes(32).toString('hex')
     await this.#db.transaction(async (db) => {
@@ -77,21 +80,27 @@ export class Accounts {
   async playerFor(token: string | undefined): Promise<SignedIn | null> {
     if (!token) return null
     const [player] = await this.#db.query<SignedIn>(
-      `SELECT players.id, email, name FROM tango.sessions JOIN tango.players ON players.id = player_id
+      `SELECT players.id, email, name, COALESCE(start_level, 1) AS "startLevel" FROM tango.sessions JOIN tango.players ON players.id = player_id
        WHERE token_hash = $1 AND expires_at > $2`,
       [hashToken(token), this.#now()],
     )
-    return player && this.#isInvited(player.email) ? player : null
+    return player && (await this.#isInvited(player.email)) ? player : null
   }
 
   async signOut(token: string | undefined) {
     if (token) await this.#db.query('DELETE FROM tango.sessions WHERE token_hash = $1', [hashToken(token)])
   }
 
-  async rename(playerId: number, input: string): Promise<string> {
+  /** `start` is the difficulty a new player begins at. It is asked once, so a later answer changes nothing. */
+  async rename(playerId: number, input: string, start = ''): Promise<string> {
     const name = input.replace(/[\p{C}\s]+/gu, ' ').trim()
     if (!name || name.length > MAX_NAME) throw new RequestError(400, `Pick a name of 1 to ${MAX_NAME} characters.`)
-    await this.#db.query('UPDATE tango.players SET name = $1 WHERE id = $2', [name, playerId])
+    if (start && !(start in FIRST_LEVEL)) throw new RequestError(400, 'Pick easy, medium or hard.')
+    const startLevel = start ? FIRST_LEVEL[start as Difficulty] : null
+    await this.#db.query(
+      'UPDATE tango.players SET name = $1, start_level = COALESCE(start_level, $3::integer) WHERE id = $2',
+      [name, playerId, startLevel],
+    )
     return name
   }
 
@@ -106,8 +115,37 @@ export class Accounts {
     return tries
   }
 
-  #isInvited(email: string) {
-    return this.#invited === null || this.#invited.has(email)
+  isAdmin(email: string) {
+    return email === this.#admin
+  }
+
+  /** Everyone who may sign in, the admin first. */
+  async friends(): Promise<Friend[]> {
+    const rows = await this.#db.query<{ email: string; name: string | null; joined: boolean }>(
+      `SELECT invited.email, players.name, players.id IS NOT NULL AS joined
+       FROM (SELECT email FROM tango.invites UNION SELECT $1::text WHERE $1 IS NOT NULL) AS invited
+       LEFT JOIN tango.players ON players.email = invited.email ORDER BY invited.email`,
+      [this.#admin],
+    )
+    const friends = rows.map((row) => ({ ...row, admin: this.isAdmin(row.email) }))
+    return [...friends.filter((friend) => friend.admin), ...friends.filter((friend) => !friend.admin)]
+  }
+
+  async invite(input: string): Promise<void> {
+    const email = normalEmail(input)
+    if (!email) throw new RequestError(400, "That doesn't look like an email address.")
+    await this.#db.query('INSERT INTO tango.invites (email) VALUES ($1) ON CONFLICT DO NOTHING', [email])
+  }
+
+  /** Signs them out at once. Their times stay on the leaderboards. */
+  async removeInvite(input: string): Promise<void> {
+    await this.#db.query('DELETE FROM tango.invites WHERE email = $1', [normalEmail(input)])
+  }
+
+  /** Read on every request, so removing someone takes effect at once. */
+  async #isInvited(email: string): Promise<boolean> {
+    if (this.#admin === null || this.isAdmin(email)) return true
+    return (await this.#db.query('SELECT 1 FROM tango.invites WHERE email = $1', [email])).length > 0
   }
 }
 

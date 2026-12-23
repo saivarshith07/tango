@@ -90,6 +90,19 @@ button:disabled { cursor: default; opacity: 0.4; }
 .difficulty div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .difficulty .pill { display: grid; min-height: 52px; padding: 6px 4px; border-radius: 12px; text-transform: capitalize; }
 .difficulty small { font-size: 12px; font-weight: 400; text-transform: none; }
+.friends form { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 16px 0; }
+.friends label { grid-column: 1 / -1; font-weight: 600; }
+.friends input { min-width: 0; height: 48px; padding: 0 16px; border: 1px solid rgb(0 0 0 / 0.6); border-radius: 8px; font: inherit; font-size: 16px; }
+.friends ul { padding: 0; list-style: none; }
+.friends li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid rgb(140 140 140 / 0.2); }
+.friends li span { min-width: 0; overflow-wrap: anywhere; }
+.friends small { display: block; color: var(--soft); }
+.skill { display: grid; gap: 8px; margin-top: 8px; padding: 0; border: 0; }
+.skill legend { margin-bottom: 8px; padding: 0; }
+.skill label { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid rgb(255 255 255 / 0.4); border-radius: 8px; cursor: pointer; }
+.skill label:has(:checked) { border-color: #fff; background: rgb(255 255 255 / 0.15); }
+.skill input { flex: none; width: 18px; height: 18px; padding: 0; accent-color: #fff; }
+.skill small { display: block; opacity: 0.8; }
 .pager { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .level-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 0; list-style: none; }
 .level { display: grid; padding: 0; place-items: center; width: 100%; aspect-ratio: 1; border: 2px solid var(--rule); border-radius: 8px; font-size: 18px; font-weight: 600; }

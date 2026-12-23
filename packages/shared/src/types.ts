@@ -34,7 +34,9 @@ export type Overview = {
   streak: { current: number; best: number }
 }
 
-export type Player = { email: string; name: string | null }
+export type Player = { email: string; name: string | null; admin: boolean }
+
+export type Friend = { email: string; name: string | null; joined: boolean; admin: boolean }
 
 export type Score = Run & { rank: number; name: string; you: boolean }
 

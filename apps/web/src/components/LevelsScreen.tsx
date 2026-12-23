@@ -12,7 +12,9 @@ const PAGE = 50
 const DAILY_LABEL = { new: "Play today's puzzle", playing: "Resume today's puzzle", solved: "See today's results" }
 
 /** The home page. */
-export function LevelsScreen({ name, onSignedOut }: { name: string; onSignedOut: () => void }) {
+type Props = { name: string; admin: boolean; onSignedOut: () => void }
+
+export function LevelsScreen({ name, admin, onSignedOut }: Props) {
   const overview = useLoad(api.overview)
   if (overview.status === 'loading') return <main className="page" />
   if (overview.status === 'failed') {
@@ -21,7 +23,7 @@ export function LevelsScreen({ name, onSignedOut }: { name: string; onSignedOut:
   return (
     <main className="page">
       <Levels overview={overview.data} />
-      <Account name={name} onSignedOut={onSignedOut} />
+      <Account name={name} admin={admin} onSignedOut={onSignedOut} />
     </main>
   )
 }
@@ -45,7 +47,7 @@ function Levels({ overview }: { overview: Overview }) {
         </button>
       </div>
       <section className="difficulty" aria-labelledby="difficulty-title">
-        <h2 id="difficulty-title">Already play Tango? Pick your difficulty</h2>
+        <h2 id="difficulty-title">Jump to a difficulty</h2>
         <div>
           {DIFFICULTIES.map((difficulty) => {
             const next = nextLevelAt(difficulty, overview)
@@ -96,12 +98,13 @@ function stateOf(level: number, current: number, skipped: number[]) {
   return level > current || skipped.includes(level) ? 'open' : 'solved'
 }
 
-function Account({ name, onSignedOut }: { name: string; onSignedOut: () => void }) {
+function Account({ name, admin, onSignedOut }: Props) {
   const { run, busy } = useAction()
   return (
     <p className="account">
       Playing as <b>{name}</b>
       <button onClick={() => goTo('/name')}>Change name</button>
+      {admin && <button onClick={() => goTo('/friends')}>Friends</button>}
       <button disabled={busy} onClick={() => run(() => api.logout().then(onSignedOut))}>
         Sign out
       </button>

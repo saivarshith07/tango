@@ -5,6 +5,7 @@ import { RequestError } from './errors.ts'
 import type { GameRepository } from './games.ts'
 
 export type SaveInput = { board: Board; elapsedMs: number; hintsUsed: number }
+export type Who = { id: number; startLevel: number }
 export type OpenGame = { puzzle: Puzzle; game: Game }
 
 const TOP = 10
@@ -18,14 +19,14 @@ export class GameService {
     this.#now = now
   }
 
-  async overview(playerId: number, today: string): Promise<Overview> {
+  async overview(player: Who, today: string): Promise<Overview> {
     this.#requireCurrentDay(today)
-    const solved = (await this.#games.solvedKeys(playerId)).map(parseKey)
+    const solved = (await this.#games.solvedKeys(player.id)).map(parseKey)
     const levels = solvedLevels(solved)
-    const level = nextLevel(levels)
+    const level = nextLevel(levels, player.startLevel)
     const days = solved.flatMap((ref) => (ref?.kind === 'daily' ? [dayIndex(ref.date)] : []))
     const key = dailyKey(today)
-    const daily = await this.#games.find(playerId, key)
+    const daily = await this.#games.find(player.id, key)
     return {
       daily: { key, number: dailyNumber(today), status: daily?.status ?? 'new', elapsedMs: daily?.elapsedMs ?? 0 },
       level,
@@ -34,15 +35,15 @@ export class GameService {
     }
   }
 
-  async open(playerId: number, key: string): Promise<OpenGame> {
-    const { puzzle } = await this.#requirePlayable(playerId, key)
-    return { puzzle, game: (await this.#games.find(playerId, key)) ?? newGame(key, puzzle, null) }
+  async open(player: Who, key: string): Promise<OpenGame> {
+    const { puzzle } = await this.#requirePlayable(player, key)
+    return { puzzle, game: (await this.#games.find(player.id, key)) ?? newGame(key, puzzle, null) }
   }
 
   /** Decides for itself whether the board is solved. A solved game only changes through `replay`. */
-  async save(playerId: number, key: string, input: SaveInput): Promise<Game> {
-    const { puzzle } = await this.#requirePlayable(playerId, key)
-    const existing = await this.#games.find(playerId, key)
+  async save(player: Who, key: string, input: SaveInput): Promise<Game> {
+    const { puzzle } = await this.#requirePlayable(player, key)
+    const existing = await this.#games.find(player.id, key)
     if (existing?.status === 'solved') return existing
     if (input.board.length !== puzzle.givens.length || !respectsGivens(puzzle, input.board)) {
       throw new RequestError(400, 'That board does not belong to this puzzle.')
@@ -58,34 +59,34 @@ export class GameService {
       status: solved ? 'solved' : 'playing',
       best: solved ? faster(existing?.best ?? null, { ms: elapsedMs, hints: hintsUsed }) : (existing?.best ?? null),
     }
-    await this.#games.save(playerId, game)
+    await this.#games.save(player.id, game)
     return game
   }
 
   /** Starts a solved level again and keeps the best time. Daily puzzles get one go. */
-  async replay(playerId: number, key: string): Promise<OpenGame> {
-    const { ref, puzzle } = await this.#requirePlayable(playerId, key)
+  async replay(player: Who, key: string): Promise<OpenGame> {
+    const { ref, puzzle } = await this.#requirePlayable(player, key)
     if (ref.kind === 'daily') throw new RequestError(403, 'The daily puzzle can only be played once.')
-    const existing = await this.#games.find(playerId, key)
+    const existing = await this.#games.find(player.id, key)
     if (existing?.status !== 'solved') throw new RequestError(400, 'Finish this level before playing it again.')
     const game = newGame(key, puzzle, existing.best)
-    await this.#games.restart(playerId, game)
+    await this.#games.restart(player.id, game)
     return { puzzle, game }
   }
 
-  async scores(playerId: number, key: string): Promise<Scores> {
-    await this.#requirePlayable(playerId, key)
+  async scores(player: Who, key: string): Promise<Scores> {
+    await this.#requirePlayable(player, key)
     const all = (await this.#games.bestRuns(key)).map(
-      (run, i): Score => ({ rank: i + 1, name: run.name, ms: run.ms, hints: run.hints, you: run.playerId === playerId }),
+      (run, i): Score => ({ rank: i + 1, name: run.name, ms: run.ms, hints: run.hints, you: run.playerId === player.id }),
     )
     return { top: all.slice(0, TOP), you: all.find((score) => score.you) ?? null, players: all.length }
   }
 
-  async #requirePlayable(playerId: number, key: string): Promise<{ ref: PuzzleRef; puzzle: Puzzle }> {
+  async #requirePlayable(player: Who, key: string): Promise<{ ref: PuzzleRef; puzzle: Puzzle }> {
     const ref = parseKey(key)
     if (!ref) throw new RequestError(404, 'There is no such puzzle.')
     if (ref.kind === 'daily') this.#requireCurrentDay(ref.date)
-    else if (!isOpen(ref.level, nextLevel(solvedLevels((await this.#games.solvedKeys(playerId)).map(parseKey))))) {
+    else if (!isOpen(ref.level, nextLevel(solvedLevels((await this.#games.solvedKeys(player.id)).map(parseKey)), player.startLevel))) {
       throw new RequestError(403, 'Finish the level before this one first.')
     }
     return { ref, puzzle: puzzleFor(ref) }
@@ -103,7 +104,9 @@ export class GameService {
 const solvedLevels = (solved: (PuzzleRef | null)[]) =>
   new Set(solved.flatMap((ref) => (ref?.kind === 'level' ? [ref.level] : [])))
 
-const nextLevel = (solved: Set<number>) => Math.min(Math.max(0, ...solved) + 1, LAST_LEVEL)
+/** A player who said they know the game starts further on. */
+const nextLevel = (solved: Set<number>, startLevel: number) =>
+  Math.min(Math.max(startLevel, Math.max(0, ...solved) + 1), LAST_LEVEL)
 
 const newGame = (key: string, puzzle: Puzzle, best: Run | null): Game => ({
   key,

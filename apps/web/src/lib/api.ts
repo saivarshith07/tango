@@ -1,4 +1,5 @@
-import type { Board, Game, Overview, Player, Puzzle, Scores } from '@tango/shared/types'
+import type { Difficulty } from '@tango/shared/generator'
+import type { Board, Friend, Game, Overview, Player, Puzzle, Scores } from '@tango/shared/types'
 import { readToken, storeToken } from './session.ts'
 
 export type OpenGame = { puzzle: Puzzle; game: Game }
@@ -40,7 +41,11 @@ export const api = {
     await request('/logout', { method: 'POST' }).catch(() => {})
     storeToken(null)
   },
-  rename: (name: string) => request('/me', { method: 'PUT', body: JSON.stringify({ name }) }),
+  /** `start` is only sent on the first visit. */
+  rename: (name: string, start?: Difficulty) => request('/me', { method: 'PUT', body: JSON.stringify({ name, start }) }),
+  friends: () => request<Friend[]>('/friends'),
+  invite: (email: string) => request<Friend[]>('/friends', { method: 'POST', body: JSON.stringify({ email }) }),
+  removeFriend: (email: string) => request<Friend[]>('/friends/remove', { method: 'POST', body: JSON.stringify({ email }) }),
   overview: () => request<Overview>(`/overview?today=${localToday()}`),
   open: (key: string) => request<OpenGame>(`/games/${key}`),
   replay: (key: string) => request<OpenGame>(`/games/${key}/replay`, { method: 'POST' }),

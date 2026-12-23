@@ -23,6 +23,13 @@ const TABLES = `
     created_at timestamptz NOT NULL DEFAULT now()
   );
 
+  ALTER TABLE tango.players ADD COLUMN IF NOT EXISTS start_level integer;
+
+  CREATE TABLE IF NOT EXISTS tango.invites (
+    email      text PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+
   CREATE TABLE IF NOT EXISTS tango.sessions (
     token_hash text PRIMARY KEY,
     player_id  integer NOT NULL REFERENCES tango.players (id) ON DELETE CASCADE,

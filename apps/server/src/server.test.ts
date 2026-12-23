@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { puzzleFor } from '@tango/shared/catalog'
 import { solveByLogic } from '@tango/shared/solver'
-import type { Board, Game, Overview, Scores } from '@tango/shared/types'
+import type { Board, Friend, Game, Overview, Scores } from '@tango/shared/types'
 import { Accounts } from './accounts.ts'
 import { createApp } from './app.ts'
 import { readConfig } from './config.ts'
@@ -20,10 +20,10 @@ let clock: number
 let db: Database
 
 /** Starts the server. Starting again keeps the data, like a restart does. */
-function start({ invited = null as string[] | null } = {}) {
+function start({ admin = null as string | null } = {}) {
   app = createApp({
     service: new GameService(new PostgresGameRepository(db), () => new Date(clock)),
-    accounts: new Accounts({ db, invited: invited && new Set(invited), now: () => clock }),
+    accounts: new Accounts({ db, admin, now: () => clock }),
   })
 }
 
@@ -34,7 +34,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await db.query('TRUNCATE tango.players, tango.sessions, tango.games, tango.login_tries')
+  await db.query('TRUNCATE tango.players, tango.sessions, tango.games, tango.login_tries, tango.invites')
   clock = Date.parse(`${TODAY}T10:00:00Z`)
   start()
 })
@@ -74,6 +74,7 @@ describe('signing in', () => {
       ['POST', '/games/level:1/replay'],
       ['GET', '/games/level:1/scores'],
       ['PUT', '/me'],
+      ['GET', '/friends'],
     ]) {
       expect((await call(method, path)).status, path).toBe(401)
       expect((await call(method, path, 'made-up')).status, path).toBe(401)
@@ -84,7 +85,7 @@ describe('signing in', () => {
   it('sets up an account on the first visit', async () => {
     const response = await login(' Asha@Example.com ')
     expect(await (await call('GET', '/session', await tokenFrom(response))).json()).toEqual({
-      player: { email: 'asha@example.com', name: null },
+      player: { email: 'asha@example.com', name: null, admin: false },
     })
   })
 
@@ -123,7 +124,7 @@ describe('signing in', () => {
   })
 
   it('answers an uninvited email just like a wrong number', async () => {
-    start({ invited: ['asha@example.com'] })
+    start({ admin: 'asha@example.com' })
     await signIn('asha@example.com')
     const stranger = await login('stranger@example.com')
     const wrong = await login('asha@example.com', '9000000000')
@@ -156,13 +157,6 @@ describe('signing in', () => {
     expect(all.filter((response) => response.status === 401)).toHaveLength(9)
   })
 
-  it('ends the session of someone taken off the list', async () => {
-    start({ invited: ['asha@example.com'] })
-    const token = await signIn('asha@example.com')
-    start({ invited: ['ben@example.com'] })
-    expect((await call('GET', '/games/level:1', token)).status).toBe(401)
-  })
-
   it('keeps you signed in for 180 days, across restarts', async () => {
     const token = await signIn('asha@example.com', 'Asha')
     const player = async () => ((await (await call('GET', '/session', token)).json()) as { player: unknown }).player
@@ -184,6 +178,59 @@ describe('signing in', () => {
     expect(await (await call('PUT', '/me', token, { name: '  Asha \n K ' })).json()).toEqual({ name: 'Asha K' })
     expect((await call('PUT', '/me', token, { name: ' \n ' })).status).toBe(400)
     expect((await call('PUT', '/me', token, { name: 'x'.repeat(25) })).status).toBe(400)
+  })
+})
+
+describe('invites', () => {
+  let admin: string
+  beforeEach(async () => {
+    start({ admin: 'asha@example.com' })
+    admin = await signIn('asha@example.com', 'Asha')
+  })
+  const invite = (email: string, token = admin) => call('POST', '/friends', token, { email })
+
+  it('lets only invited people in, once the admin adds them', async () => {
+    expect((await login('ben@example.com')).status).toBe(401)
+    expect(await (await invite(' Ben@Example.com ')).json()).toEqual([
+      { email: 'asha@example.com', name: 'Asha', joined: true, admin: true },
+      { email: 'ben@example.com', name: null, joined: false, admin: false },
+    ])
+    expect((await login('ben@example.com')).status).toBe(200)
+    expect((await invite('ben')).status).toBe(400)
+  })
+
+  it('signs a removed friend out at once, and keeps their times', async () => {
+    await invite('ben@example.com')
+    const ben = await signIn('ben@example.com', 'Ben')
+    await save(ben, 'level:1', solutionOf(1), 3000)
+    const left = (await (await call('POST', '/friends/remove', admin, { email: 'ben@example.com' })).json()) as Friend[]
+    expect(left.map((friend) => friend.email)).toEqual(['asha@example.com'])
+    expect((await call('GET', '/games/level:1', ben)).status).toBe(401)
+    expect((await login('ben@example.com')).status).toBe(401)
+    expect((await scores(admin)).top.map((score) => score.name)).toEqual(['Ben'])
+  })
+
+  it('can never lock the admin out', async () => {
+    await call('POST', '/friends/remove', admin, { email: 'asha@example.com' })
+    expect((await call('GET', '/friends', admin)).status).toBe(200)
+  })
+
+  it('keeps the list to the admin', async () => {
+    await invite('ben@example.com')
+    const ben = await signIn('ben@example.com')
+    expect((await call('GET', '/friends', ben)).status).toBe(403)
+    expect((await invite('cara@example.com', ben)).status).toBe(403)
+    expect((await call('POST', '/friends/remove', ben, { email: 'asha@example.com' })).status).toBe(403)
+    expect((await login('cara@example.com')).status).toBe(401)
+    const isAdmin = async (token: string) =>
+      ((await (await call('GET', '/session', token)).json()) as { player: { admin: boolean } }).player.admin
+    expect([await isAdmin(admin), await isAdmin(ben)]).toEqual([true, false])
+  })
+
+  it('lets anyone in when nobody runs the list, which only happens locally', async () => {
+    start()
+    expect((await login('stranger@example.com')).status).toBe(200)
+    expect((await call('GET', '/friends', admin)).status).toBe(403)
   })
 })
 
@@ -215,6 +262,19 @@ describe('progress', () => {
     expect((await call('GET', '/games/level:13', asha)).status).toBe(403)
     await save(asha, 'level:5', solutionOf(5))
     expect((await overview(asha)).skipped).toEqual([1, 2, 3, 4, 6, 7, 8, 9, 10])
+  })
+
+  it('starts a player who knows the game further on, with the earlier levels open and unsolved', async () => {
+    const ben = await signIn('ben@example.com')
+    expect((await call('PUT', '/me', ben, { name: 'Ben', start: 'expert' })).status).toBe(400)
+    expect(await (await call('PUT', '/me', ben, { name: 'Ben', start: 'hard' })).json()).toEqual({ name: 'Ben' })
+    expect(await overview(ben)).toMatchObject({ level: 31, skipped: Array.from({ length: 30 }, (_, i) => i + 1) })
+    expect((await call('GET', '/games/level:17', ben)).status).toBe(200)
+    expect((await call('GET', '/games/level:32', ben)).status).toBe(403)
+    expect((await scores(ben)).players).toBe(0)
+    await call('PUT', '/me', ben, { name: 'Benny', start: 'easy' }) // It is asked once.
+    expect((await overview(ben)).level).toBe(31)
+    expect((await overview(asha)).level).toBe(1)
   })
 
   it("keeps each player's games apart", async () => {
@@ -341,21 +401,17 @@ it('never lets a browser keep an old copy of the page', async () => {
 })
 
 describe('settings', () => {
-  const live = {
-    NODE_ENV: 'production',
-    DATABASE_URL: 'postgres://example',
-    TANGO_INVITED_EMAILS: 'Asha@example.com, ben@example.com',
-  }
+  const live = { NODE_ENV: 'production', DATABASE_URL: 'postgres://example', TANGO_ADMIN_EMAIL: ' Asha@example.com ' }
 
-  it('needs a guest list and a database in production', () => {
+  it('needs an admin and a database in production', () => {
+    expect(readConfig(live)).toMatchObject({ admin: 'asha@example.com' })
+    expect(() => readConfig({ ...live, TANGO_ADMIN_EMAIL: ' ' })).toThrow(/TANGO_ADMIN_EMAIL/)
     expect(() => readConfig({ ...live, DATABASE_URL: '' })).toThrow(/DATABASE_URL/)
-    expect(readConfig(live)).toMatchObject({ invited: new Set(['asha@example.com', 'ben@example.com']) })
-    expect(() => readConfig({ ...live, TANGO_INVITED_EMAILS: ' ' })).toThrow(/TANGO_INVITED_EMAILS/)
   })
 
   it('needs nothing locally, but refuses mistakes', () => {
-    expect(readConfig({})).toMatchObject({ invited: null, port: 8787 })
-    expect(() => readConfig({ TANGO_INVITED_EMAILS: 'asha' })).toThrow(/not an email/)
+    expect(readConfig({})).toMatchObject({ admin: null, port: 8787 })
+    expect(() => readConfig({ TANGO_ADMIN_EMAIL: 'asha' })).toThrow(/not an email/)
   })
 })
 

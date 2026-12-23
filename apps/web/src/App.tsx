@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { dailyKey, levelKey } from '@tango/shared/catalog'
+import { FriendsScreen } from './components/FriendsScreen.tsx'
 import { GameScreen } from './components/GameScreen.tsx'
 import { Header } from './components/Header.tsx'
 import { HowToPlay } from './components/HowToPlay.tsx'
@@ -21,18 +22,21 @@ export function App() {
   if (session.status === 'failed') return <Notice message={session.message} onRetry={session.reload} />
   const { player } = session.data
   if (!player) return <LoginScreen onSignedIn={session.reload} />
-  if (!player.name) return <NameScreen current={nameFromEmail(player.email)} onSaved={session.reload} />
+  if (!player.name) return <NameScreen current={nameFromEmail(player.email)} onSaved={session.reload} askSkill />
 
   return (
     <>
       <Header onBack={isHome(route) ? null : () => goTo('/')} onHelp={() => setHelpOpen(true)} />
-      <Screen route={route} name={player.name} onSessionChange={session.reload} />
+      <Screen route={route} name={player.name} admin={player.admin} onSessionChange={session.reload} />
       {helpOpen && <HowToPlay onClose={() => setHelpOpen(false)} />}
     </>
   )
 }
 
-function Screen({ route, name, onSessionChange }: { route: string; name: string; onSessionChange: () => void }) {
+type ScreenProps = { route: string; name: string; admin: boolean; onSessionChange: () => void }
+
+function Screen({ route, name, admin, onSessionChange }: ScreenProps) {
+  if (route === '/friends') return <FriendsScreen onSignedOut={onSessionChange} />
   if (route === '/daily') return <DailyScreen onSignedOut={onSessionChange} />
   if (route === '/name') {
     return (
@@ -50,7 +54,7 @@ function Screen({ route, name, onSessionChange }: { route: string; name: string;
     const key = levelKey(Number(level[1]))
     return <GameScreen key={key} gameKey={key} onSignedOut={onSessionChange} />
   }
-  return <LevelsScreen name={name} onSignedOut={onSessionChange} />
+  return <LevelsScreen name={name} admin={admin} onSignedOut={onSessionChange} />
 }
 
 /** Holds on to the day it was opened, so midnight can't swap the puzzle mid-game. */

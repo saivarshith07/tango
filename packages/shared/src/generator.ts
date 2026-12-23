@@ -7,6 +7,9 @@ export type Difficulty = 'easy' | 'medium' | 'hard'
 
 const SIZE = 6
 
+/** LinkedIn's boards start with 4 to 12 cells filled in. Only a hard puzzle could come out with fewer. */
+const FEWEST_GIVENS = 4
+
 /** `spareGivens` are handed back after trimming, which makes a puzzle gentler. */
 const PROFILES = {
   easy: { edges: 10, spareGivens: 5, techniques: BASIC_TECHNIQUES, needsLineLogic: false },
@@ -35,7 +38,8 @@ function buildPuzzle(random: Random, difficulty: Difficulty): Puzzle {
     if (solveByLogic({ size: SIZE, givens, edges }, profile.techniques)) removed.push(cell)
     else givens[cell] = solution[cell]
   }
-  for (const cell of removed.slice(0, profile.spareGivens)) givens[cell] = solution[cell]
+  const missing = FEWEST_GIVENS - (givens.length - removed.length)
+  for (const cell of removed.slice(0, Math.max(profile.spareGivens, missing))) givens[cell] = solution[cell]
   return { size: SIZE, givens, edges }
 }
 
