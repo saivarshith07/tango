@@ -1,6 +1,6 @@
 import { seededRandom, shuffled, type Random } from './random.ts'
 import { findViolations } from './rules.ts'
-import { ALL_TECHNIQUES, BASIC_TECHNIQUES, solveByLogic } from './solver.ts'
+import { ALL_TECHNIQUES, BASIC_TECHNIQUES, nextDeduction, solveByLogic } from './solver.ts'
 import { EMPTY, MOON, SUN, type Board, type Edge, type Puzzle } from './types.ts'
 
 export type Difficulty = 'easy' | 'medium' | 'hard'
@@ -10,18 +10,36 @@ const SIZE = 6
 /** LinkedIn's boards start with 4 to 12 cells filled in. Only a hard puzzle could come out with fewer. */
 const FEWEST_GIVENS = 4
 
-/** `spareGivens` are handed back after trimming, which makes a puzzle gentler. */
+/**
+ * Tuned to LinkedIn's Tango, whose boards start with 4 to 12 cells filled in and lean on five techniques.
+ * `spareGivens` are handed back after trimming, which makes a puzzle gentler. `hardSteps` is how many moves
+ * may need the hardest technique, trying every way to finish a line: none below hard, and never more than
+ * three, so a hard puzzle asks for some thought but is not a slog.
+ */
 const PROFILES = {
-  easy: { edges: 10, spareGivens: 5, techniques: BASIC_TECHNIQUES, needsLineLogic: false },
-  medium: { edges: 9, spareGivens: 1, techniques: BASIC_TECHNIQUES, needsLineLogic: false },
-  hard: { edges: 8, spareGivens: 0, techniques: ALL_TECHNIQUES, needsLineLogic: true },
+  easy: { edges: 10, spareGivens: 3, techniques: BASIC_TECHNIQUES, hardSteps: [0, 0] },
+  medium: { edges: 9, spareGivens: 1, techniques: BASIC_TECHNIQUES, hardSteps: [0, 0] },
+  hard: { edges: 8, spareGivens: 1, techniques: ALL_TECHNIQUES, hardSteps: [1, 3] },
 } as const
 
 export function generatePuzzle(seed: string, difficulty: Difficulty): Puzzle {
+  const [fewest, most] = PROFILES[difficulty].hardSteps
   for (let attempt = 0; ; attempt++) {
     const puzzle = buildPuzzle(seededRandom(`${seed}#${attempt}`), difficulty)
-    if (!PROFILES[difficulty].needsLineLogic || !solveByLogic(puzzle, BASIC_TECHNIQUES)) return puzzle
+    const steps = hardStepsOf(puzzle)
+    if (steps >= fewest && steps <= most) return puzzle
   }
+}
+
+/** How many moves need the "only way to finish this line" technique, when the simpler ones are always tried first. */
+export function hardStepsOf(puzzle: Puzzle): number {
+  const board = [...puzzle.givens]
+  let steps = 0
+  for (let move = nextDeduction(puzzle, board); move; move = nextDeduction(puzzle, board)) {
+    board[move.cell] = move.value
+    if (move.rule === 'line') steps++
+  }
+  return steps
 }
 
 function buildPuzzle(random: Random, difficulty: Difficulty): Puzzle {

@@ -1,7 +1,7 @@
 import { parseKey, puzzleFor } from '@tango/shared/catalog'
 import type { Difficulty } from '@tango/shared/generator'
 import { overviewOf, type PlayerProgress } from '@tango/shared/progress'
-import { isSolved } from '@tango/shared/rules'
+import { isSolved, respectsGivens } from '@tango/shared/rules'
 import type { Board, Friend, Game, Overview, Player, Puzzle, Scores } from '@tango/shared/types'
 import { readToken, storeToken } from './session.ts'
 
@@ -83,7 +83,10 @@ export const api = {
     const puzzle = puzzleOf(key)
     const stored = await call<StoredGame | null>('game', { p_key: key })
     const fresh: Game = { key, board: puzzle.givens, elapsedMs: 0, hintsUsed: 0, status: 'playing', best: null }
-    return { puzzle, game: stored ? toGame(stored) : fresh }
+    const game = stored ? toGame(stored) : fresh
+    // A puzzle changes if its difficulty is retuned. A board half-filled for the old one starts again, keeping its time.
+    const stale = game.status === 'playing' && !respectsGivens(puzzle, game.board)
+    return { puzzle, game: stale ? { ...game, board: puzzle.givens } : game }
   },
   replay: async (key: string): Promise<OpenGame> => {
     const puzzle = puzzleOf(key)

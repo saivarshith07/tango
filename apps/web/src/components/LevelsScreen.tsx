@@ -39,10 +39,8 @@ function Levels({ overview }: { overview: Overview }) {
   return (
     <div className="levels">
       <Today daily={daily} streak={streak} />
-      <h1>{LAST_LEVEL.toLocaleString()} levels</h1>
-      <p className="muted">
-        You're on level {current.toLocaleString()}, {difficultyOf({ kind: 'level', level: current })}.
-      </p>
+      <h1>You're on level {current.toLocaleString()}</h1>
+      <p className="muted difficulty-name">{difficultyOf({ kind: 'level', level: current })} difficulty</p>
       <div className="level-actions">
         <button className="pill blue" onClick={() => goTo(`/levels/${current}`)}>
           Play level {current.toLocaleString()}

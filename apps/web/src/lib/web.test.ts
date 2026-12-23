@@ -112,6 +112,19 @@ it('suggests a name from an email', () => {
   expect(emails.map(nameFromEmail)).toEqual(['Asha K', 'Ben Lee', 'Sam', ''])
 })
 
+it('starts a half-finished board again when its puzzle has changed, and keeps the time', async () => {
+  const stored = (board: Board) => ({ key: 'level:1', board: board.join(''), elapsedMs: 9000, hintsUsed: 1, status: 'playing', best: null })
+  const open = async (board: Board) => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(stored(board))))
+    return (await api.open('level:1')).game
+  }
+  const mine = puzzle.givens.map((cell, i) => (i === free ? SUN : cell))
+  const fromAnOlderPuzzle = puzzle.givens.map((cell, i) => (i === given ? EMPTY : cell))
+  expect(await open(mine)).toMatchObject({ board: mine, elapsedMs: 9000 })
+  expect(await open(fromAnOlderPuzzle)).toMatchObject({ board: puzzle.givens, elapsedMs: 9000, hintsUsed: 1 })
+  vi.unstubAllGlobals()
+})
+
 describe('login token', () => {
   afterEach(() => void vi.unstubAllGlobals())
 

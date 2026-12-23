@@ -31,7 +31,9 @@ One repo with npm workspaces. Run every command from the top folder.
   through Supabase's API, and they do everything: signing in, saving, scores, invites.
 - **Puzzles** aren't stored. The website builds each one from its name (`level:7`, `daily:2026-12-23`), so it is
   always the same puzzle for everyone. There are 99,999 levels. Changing `packages/shared/src/generator.ts` changes
-  existing puzzles, including half-finished ones.
+  existing puzzles. A half-finished board for a puzzle that changed starts again.
+- **Difficulty** follows LinkedIn's Tango: boards start with 4 to 12 cells filled in. Easy and medium need only the
+  simple techniques; hard needs one to three moves that try every way to finish a line.
 - **Progress** is one row per player and puzzle: board, time, hints, and the best run. A player's level is their
   highest solved level plus one, and the streak comes from solved daily puzzles, so neither can drift out of step.
 - **Levels** open one by one, but the first medium (11) and hard (31) levels are always open, so nobody has to start

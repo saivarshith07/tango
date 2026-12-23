@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DIFFICULTIES, dailyNumber, difficultyOf, levelAfter, levelState, nextLevelAt, parseKey, puzzleFor } from './catalog.ts'
-import { generatePuzzle } from './generator.ts'
+import { generatePuzzle, hardStepsOf } from './generator.ts'
 import { overviewOf, streaks } from './progress.ts'
 import { getHint } from './hints.ts'
 import { findViolations, isSolved } from './rules.ts'
@@ -105,6 +105,17 @@ describe('catalog', () => {
     expect(levels).toEqual(['easy', 'medium', 'medium', 'hard'])
     const week = ['2026-12-28', '2026-12-30', '2027-01-02'].map((date) => difficultyOf({ kind: 'daily', date }))
     expect(week).toEqual(['easy', 'medium', 'hard'])
+  })
+
+  it("keeps to LinkedIn's range: 4 to 12 cells filled in, and a hard puzzle needs one to three hard steps", () => {
+    const puzzles = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => puzzleFor({ kind: 'level', level: from + i }))
+    const filled = (puzzle: Puzzle) => puzzle.givens.filter((cell) => cell !== EMPTY).length
+    for (const puzzle of [...puzzles(1, 30), ...puzzles(31, 90)]) {
+      expect(filled(puzzle)).toBeGreaterThanOrEqual(4)
+      expect(filled(puzzle)).toBeLessThanOrEqual(12)
+    }
+    expect(puzzles(1, 30).map(hardStepsOf).every((steps) => steps === 0)).toBe(true)
+    expect(puzzles(31, 90).map(hardStepsOf).every((steps) => steps >= 1 && steps <= 3)).toBe(true)
   })
 
   it('finds the next level at each difficulty', () => {
