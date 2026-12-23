@@ -7,19 +7,14 @@ export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
   setAsideSoloGames(db)
+  replaceLoginCodes(db)
   db.exec(`
     CREATE TABLE IF NOT EXISTS players (
       id         INTEGER PRIMARY KEY,
       email      TEXT NOT NULL UNIQUE,
       name       TEXT,
+      phone_hash TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    ) STRICT;
-
-    CREATE TABLE IF NOT EXISTS login_codes (
-      email      TEXT PRIMARY KEY,
-      code_hash  TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      tries      INTEGER NOT NULL DEFAULT 0
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS sessions (
@@ -51,6 +46,15 @@ function setAsideSoloGames(db: DatabaseSync) {
   const columns = db.prepare('PRAGMA table_info(games)').all()
   if (columns.length && !columns.some((column) => column.name === 'player_id')) {
     db.exec('ALTER TABLE games RENAME TO solo_games')
+  }
+}
+
+/** Sign-in used to email a code. Players from then set their phone number on their next sign-in. */
+function replaceLoginCodes(db: DatabaseSync) {
+  db.exec('DROP TABLE IF EXISTS login_codes')
+  const columns = db.prepare('PRAGMA table_info(players)').all()
+  if (columns.length && !columns.some((column) => column.name === 'phone_hash')) {
+    db.exec('ALTER TABLE players ADD COLUMN phone_hash TEXT')
   }
 }
 

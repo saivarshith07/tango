@@ -11,3 +11,12 @@ export function formatTime(ms: number): string {
   const seconds = String(total % 60).padStart(2, '0')
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`
 }
+
+export const hintsLabel = (hints: number) => (hints === 0 ? 'No hints' : `${hints} ${hints === 1 ? 'hint' : 'hints'}`)
+
+/** Up to two letters for a player's picture: "Asha K" gives "AK". */
+export function initialsOf(name: string): string {
+  const words = name.split(' ').filter(Boolean)
+  const ends = words.length > 1 ? [words[0], words.at(-1)!] : words
+  return ends.map((word) => [...word][0].toUpperCase()).join('')
+}

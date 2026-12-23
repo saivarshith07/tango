@@ -38,6 +38,12 @@ function Play({ opened, onReplay }: { opened: OpenGame; onReplay: () => Promise<
     return () => clearTimeout(timer)
   }, [solved])
 
+  // The results replace the board on the same page, so start them at the top too.
+  // The braces matter: newer browsers return a promise here, which React would try to run as a cleanup.
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [celebrated])
+
   if (solved && celebrated) {
     return (
       <Results
@@ -51,6 +57,7 @@ function Play({ opened, onReplay }: { opened: OpenGame; onReplay: () => Promise<
   }
 
   const ref = parseKey(opened.game.key)
+  const untouched = board.every((mark, cell) => mark === puzzle.givens[cell])
   return (
     <main className="page">
       <div className="game">
@@ -59,7 +66,7 @@ function Play({ opened, onReplay }: { opened: OpenGame; onReplay: () => Promise<
             <ClockIcon /> {formatTime(elapsedMs)}
           </span>
           {ref?.kind === 'level' && <span className="muted">Level {ref.level}</span>}
-          <button className="pill small" disabled={solved} onClick={() => dispatch({ type: 'clear' })}>
+          <button className="pill small" disabled={untouched || solved} onClick={() => dispatch({ type: 'clear' })}>
             Clear
           </button>
         </div>

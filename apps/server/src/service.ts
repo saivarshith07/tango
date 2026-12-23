@@ -76,7 +76,7 @@ export class GameService {
     const all = this.#games.bestRuns(key).map(
       (run, i): Score => ({ rank: i + 1, name: run.name, ms: run.ms, hints: run.hints, you: run.playerId === playerId }),
     )
-    return { top: all.slice(0, TOP), you: all.find((score) => score.you) ?? null }
+    return { top: all.slice(0, TOP), you: all.find((score) => score.you) ?? null, players: all.length }
   }
 
   #requirePlayable(playerId: number, key: string): { ref: PuzzleRef; puzzle: Puzzle } {

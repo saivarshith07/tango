@@ -1,12 +1,12 @@
 import { useCallback } from 'react'
 import { parseKey } from '@tango/shared/catalog'
-import type { Score } from '@tango/shared/types'
 import { api } from '../lib/api.ts'
-import { formatTime } from '../lib/format.ts'
+import { formatTime, hintsLabel } from '../lib/format.ts'
 import { goTo } from '../lib/route.ts'
 import type { SaveStatus } from '../lib/saver.ts'
 import { useAction } from '../lib/useAction.ts'
 import { useLoad } from '../lib/useLoad.ts'
+import { Leaderboard } from './Leaderboard.tsx'
 
 type Props = {
   gameKey: string
@@ -24,7 +24,7 @@ export function Results({ gameKey, elapsedMs, hintsUsed, saveStatus, onReplay }:
       <h1>{hintsUsed ? 'Solved!' : 'Solved, no hints!'}</h1>
       <p className="tagline">
         {ref?.kind === 'level' ? `Level ${ref.level}` : 'Daily puzzle'} in {formatTime(elapsedMs)}
-        {hintsUsed > 0 && `, ${hintsLabel(hintsUsed)}`}
+        {hintsUsed > 0 && `, ${hintsLabel(hintsUsed).toLowerCase()}`}
       </p>
       {saveStatus === 'saved' ? (
         <Standings gameKey={gameKey} onReplay={ref?.kind === 'level' ? onReplay : null} />
@@ -42,7 +42,7 @@ function Standings({ gameKey, onReplay }: { gameKey: string; onReplay: (() => Pr
   const standings = useLoad(useCallback(() => Promise.all([api.scores(gameKey), api.overview()]), [gameKey]))
   const { run, busy, error } = useAction()
 
-  if (standings.status === 'loading') return null
+  if (standings.status === 'loading') return <div className="loading" />
   if (standings.status === 'failed') {
     return (
       <div className="actions" role="alert">
@@ -54,21 +54,17 @@ function Standings({ gameKey, onReplay }: { gameKey: string; onReplay: (() => Pr
     )
   }
 
-  const [{ top, you }, { level, streak }] = standings.data
-  const below = you && !top.some((score) => score.you) ? you : null
+  const [scores, { level, streak }] = standings.data
   return (
     <>
-      <dl className="stats">
-        <Stat label="Personal best" value={you ? formatTime(you.ms) : '–'} />
-        <Stat label="Best" value={top[0] ? formatTime(top[0].ms) : '–'} />
-        <Stat label="Day streak" value={String(streak.current)} />
-      </dl>
-      <ol className="scores" aria-label="Fastest times">
-        {top.map((score) => (
-          <ScoreRow key={score.rank} score={score} />
-        ))}
-        {below && <ScoreRow score={below} />}
-      </ol>
+      <section className="standings">
+        <h2>Personal</h2>
+        <dl className="stats">
+          <Stat label="Personal best" value={scores.you ? formatTime(scores.you.ms) : '–'} />
+          <Stat label="Day streak" value={String(streak.current)} />
+        </dl>
+      </section>
+      <Leaderboard {...scores} />
       <div className="actions">
         <button className="pill light" onClick={() => goTo(`/levels/${level}`)}>
           Play level {level}
@@ -86,20 +82,6 @@ function Standings({ gameKey, onReplay }: { gameKey: string; onReplay: (() => Pr
     </>
   )
 }
-
-const ScoreRow = ({ score }: { score: Score }) => (
-  <li className={score.you ? 'you' : undefined}>
-    <span className="rank">{score.rank}</span>
-    <span className="who">
-      {score.name}
-      {score.you && ' (you)'}
-    </span>
-    <span className="how">{score.hints ? hintsLabel(score.hints) : 'no hints'}</span>
-    <b>{formatTime(score.ms)}</b>
-  </li>
-)
-
-const hintsLabel = (hints: number) => `${hints} ${hints === 1 ? 'hint' : 'hints'}`
 
 const Stat = ({ label, value }: { label: string; value: string }) => (
   <div>

@@ -29,13 +29,14 @@ One repo with npm workspaces. Run every command from the top folder.
   including half-finished ones.
 - **Progress** is one row per player and puzzle in SQLite: board, time, hints, and the best run. A player's level is
   their highest solved level plus one, and the streak comes from solved daily puzzles, so neither can drift out of step.
-- **Signing in** is a 6-digit code by email (`accounts.ts`). Codes last 10 minutes and allow 5 tries. Codes and
-  sessions are stored hashed.
+- **Signing in** takes an email and a phone number (`accounts.ts`). The first sign-in for an email sets its number, and
+  after that it has to match. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed.
+  The browser keeps the login token in `localStorage`, and it lasts 180 days.
 - **Scores** rank each puzzle by best time. A hint adds 15 seconds. Players see each other's names, never emails.
 - **The server decides** whether a board is solved and which levels are open.
 - To use another database, write a second `GameRepository` and replace the SQL in `accounts.ts`.
 
-Locally, anyone can sign in with any email, and the code is printed in the terminal instead of being emailed.
+Locally, anyone can sign in with any email.
 
 ## Deploy
 
@@ -46,18 +47,18 @@ Settings go in the host's environment. To try them locally, copy `.env.example` 
 | Setting | Value |
 | --- | --- |
 | `TANGO_INVITED_EMAILS` | Required. Who may sign in, separated by commas. Removing someone signs them out. |
-| `SMTP_URL`, `MAIL_FROM` | Required. The account that sends the codes. |
 | `TANGO_DB` | Database file. The Dockerfile uses `/data/tango.db`, so mount the disk at `/data`. |
 | `PORT` | Defaults to 8787. |
 
-A Gmail account can send the codes: turn on 2-step verification, create an app password, and use
-`smtps://you%40gmail.com:APP_PASSWORD@smtp.gmail.com`.
-
-The site must be served over HTTPS, or the browser won't keep you signed in. Without a persistent disk, progress is
+Serve the site over HTTPS, or phone numbers and login tokens travel unprotected. Without a persistent disk, progress is
 lost on every deploy.
 
 ## Limits
 
+- Nobody checks that an email or phone number is really yours. Whoever signs in first with an invited email gets it, and
+  anyone who knows both can sign in as you. That's fine for a game among friends, not for anything private.
+- If someone changes their number, clear the old one and their next sign-in sets the new one:
+  `UPDATE players SET phone_hash = NULL WHERE email = 'them@example.com';`
 - Times are measured in the browser, so a determined player could fake one.
 - If the same game is open on two devices, the last move wins.
 - Undo history is lost on reload. The board, time and hint count are kept.

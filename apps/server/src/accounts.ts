@@ -1,76 +1,62 @@
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { promisify } from 'node:util'
 import type { Player } from '@tango/shared/types'
 import { claimSoloGames, transaction } from './database.ts'
 import { RequestError } from './errors.ts'
-import type { Mailer } from './mailer.ts'
 import { RateLimiter } from './rateLimiter.ts'
 
 const MINUTE = 60_000
-const CODE_LIFE_MS = 10 * MINUTE
-const MAX_TRIES = 5
 const SESSION_LIFE_MS = 180 * 24 * 60 * MINUTE
 const MAX_NAME = 24
 
 export type SignedIn = Player & { id: number }
 
 /** `invited` is null when anyone may sign in, which only local development allows. */
-type Options = { db: DatabaseSync; mailer: Mailer; invited: Set<string> | null; now?: () => number }
+type Options = { db: DatabaseSync; invited: Set<string> | null; now?: () => number }
 
+/**
+ * Players sign in with their email and phone number. The first sign-in for an
+ * email sets its number; after that the number has to match.
+ */
 export class Accounts {
   readonly #db: DatabaseSync
-  readonly #mailer: Mailer
   readonly #invited: Set<string> | null
   readonly #now: () => number
-  readonly #codesPerEmail = new RateLimiter(5, 60 * MINUTE)
+  readonly #triesPerEmail = new RateLimiter(10, 15 * MINUTE)
 
-  constructor({ db, mailer, invited, now = Date.now }: Options) {
+  constructor({ db, invited, now = Date.now }: Options) {
     this.#db = db
-    this.#mailer = mailer
     this.#invited = invited
     this.#now = now
   }
 
-  /** Answers the same way whether or not the email is invited, so the guest list stays private. */
-  async sendCode(input: string): Promise<void> {
-    const email = normalEmail(input)
-    if (!email) throw new RequestError(400, "That doesn't look like an email address.")
-    if (!this.#codesPerEmail.allow(email, this.#now())) {
-      throw new RequestError(429, 'Too many codes for that email. Try again in an hour.')
-    }
-    if (!this.#isInvited(email)) return
-
-    const code = String(randomInt(1_000_000)).padStart(6, '0')
-    this.#db
-      .prepare('INSERT OR REPLACE INTO login_codes (email, code_hash, expires_at) VALUES (?, ?, ?)')
-      .run(email, hash(email + code), this.#now() + CODE_LIFE_MS)
-    try {
-      await this.#mailer.send(email, `${code} is your Tango code`, `Your Tango code is ${code}. It works for 10 minutes.`)
-    } catch (error) {
-      console.error('Could not send a login code:', error)
-      throw new RequestError(502, "We couldn't send the email. Try again in a minute.")
-    }
-  }
-
   /** Returns a new session token, creating the player on their first visit. */
-  verify(input: string, code: string): string {
-    const email = normalEmail(input)
-    const row = email && this.#db.prepare('SELECT * FROM login_codes WHERE email = ?').get(email)
-    const usable = row && Number(row.expires_at) > this.#now() && Number(row.tries) < MAX_TRIES
-    if (!email || !usable || !this.#isInvited(email)) throw wrongCode()
+  async signIn(emailInput: string, phoneInput: string): Promise<string> {
+    const email = normalEmail(emailInput)
+    if (!email) throw new RequestError(400, "That doesn't look like an email address.")
+    const phone = normalPhone(phoneInput)
+    if (!phone) throw new RequestError(400, "That doesn't look like a phone number.")
+    if (!this.#triesPerEmail.allow(email, this.#now())) {
+      throw new RequestError(429, 'Too many tries for that email. Wait 15 minutes.')
+    }
 
-    this.#db.prepare('UPDATE login_codes SET tries = tries + 1 WHERE email = ?').run(email)
-    if (!sameHash(hash(email + code.trim()), String(row.code_hash))) throw wrongCode()
+    const known = this.#db.prepare('SELECT phone_hash FROM players WHERE email = ?').get(email)?.phone_hash
+    const matches = known ? await isSamePhone(phone, String(known)) : true
+    const phoneHash = known ? String(known) : await hashPhone(phone)
+    if (!matches || !this.#isInvited(email)) throw noMatch()
 
     const token = randomBytes(32).toString('hex')
     transaction(this.#db, () => {
-      this.#db.prepare('DELETE FROM login_codes WHERE email = ? OR expires_at < ?').run(email, this.#now())
-      this.#db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(this.#now())
-      const added = this.#db.prepare('INSERT INTO players (email) VALUES (?) ON CONFLICT DO NOTHING').run(email)
+      const added = this.#db
+        .prepare('INSERT INTO players (email, phone_hash) VALUES (?, ?) ON CONFLICT DO NOTHING')
+        .run(email, phoneHash)
       if (added.changes) claimSoloGames(this.#db, Number(added.lastInsertRowid))
+      else if (!known) this.#setFirstPhone(email, phoneHash)
+      this.#db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(this.#now())
       this.#db
         .prepare('INSERT INTO sessions (token_hash, player_id, expires_at) SELECT ?, id, ? FROM players WHERE email = ?')
-        .run(hash(token), this.#now() + SESSION_LIFE_MS, email)
+        .run(hashToken(token), this.#now() + SESSION_LIFE_MS, email)
     })
     return token
   }
@@ -83,12 +69,12 @@ export class Accounts {
         `SELECT players.id, email, name FROM sessions JOIN players ON players.id = player_id
          WHERE token_hash = ? AND expires_at > ?`,
       )
-      .get(hash(token), this.#now()) as SignedIn | undefined
+      .get(hashToken(token), this.#now()) as SignedIn | undefined
     return row && this.#isInvited(row.email) ? { ...row } : null
   }
 
   signOut(token: string | undefined) {
-    if (token) this.#db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash(token))
+    if (token) this.#db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token))
   }
 
   rename(playerId: number, input: string): string {
@@ -96,6 +82,14 @@ export class Accounts {
     if (!name || name.length > MAX_NAME) throw new RequestError(400, `Pick a name of 1 to ${MAX_NAME} characters.`)
     this.#db.prepare('UPDATE players SET name = ? WHERE id = ?').run(name, playerId)
     return name
+  }
+
+  /** Refuses if someone else set the number while this sign-in was being checked. */
+  #setFirstPhone(email: string, phoneHash: string) {
+    const set = this.#db
+      .prepare('UPDATE players SET phone_hash = ? WHERE email = ? AND phone_hash IS NULL')
+      .run(phoneHash, email)
+    if (!set.changes) throw noMatch()
   }
 
   #isInvited(email: string) {
@@ -108,6 +102,28 @@ export function normalEmail(input: string): string | null {
   return email.length <= 254 && /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/.test(email) ? email : null
 }
 
-const wrongCode = () => new RequestError(401, 'That code is wrong or has expired.')
-const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-const sameHash = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer.from(b))
+/** Keeps the last 10 digits, so +91 98765 43210, 098765 43210 and 9876543210 are the same number. */
+export function normalPhone(input: string): string | null {
+  if (!/^[\d\s()+.-]+$/.test(input)) return null
+  const digits = input.replace(/\D/g, '').replace(/^0+/, '')
+  return digits.length >= 7 && digits.length <= 15 ? digits.slice(-10) : null
+}
+
+/** One message for a wrong number and an uninvited email, so the guest list stays private. */
+const noMatch = () =>
+  new RequestError(401, "That email and phone number don't match, or the email isn't invited.")
+
+const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
+
+// Phone numbers are easy to guess in bulk, so they get a slow, salted hash.
+const slowHash = promisify<string, Buffer, number, Buffer>(scrypt)
+
+async function hashPhone(phone: string): Promise<string> {
+  const salt = randomBytes(16)
+  return `${salt.toString('hex')}:${(await slowHash(phone, salt, 32)).toString('hex')}`
+}
+
+async function isSamePhone(phone: string, stored: string): Promise<boolean> {
+  const [salt, hash] = stored.split(':').map((part) => Buffer.from(part, 'hex'))
+  return timingSafeEqual(await slowHash(phone, salt, 32), hash)
+}

@@ -19,50 +19,46 @@ const level = (n: number) => puzzleFor({ kind: 'level', level: n })
 const solutionOf = (n: number) => solveByLogic(level(n))!
 
 let app: ReturnType<typeof createApp>
-let codes: Map<string, string>
 let clock: number
-let mailWorks: boolean
 
 function start({ db = ':memory:', invited = null as string[] | null } = {}) {
   const database = openDatabase(db)
-  const mailer = {
-    async send(to: string, subject: string) {
-      if (!mailWorks) throw new Error('smtp is down')
-      codes.set(to, subject.slice(0, 6))
-    },
-  }
   app = createApp({
     service: new GameService(new SqliteGameRepository(database), () => new Date(clock)),
-    accounts: new Accounts({ db: database, mailer, invited: invited && new Set(invited), now: () => clock }),
-    secureCookies: false,
+    accounts: new Accounts({ db: database, invited: invited && new Set(invited), now: () => clock }),
   })
 }
 
 beforeEach(() => {
-  codes = new Map()
   clock = Date.parse(`${TODAY}T10:00:00Z`)
-  mailWorks = true
   start()
 })
 
-const call = (method: string, path: string, cookie = '', body?: unknown) =>
-  app.request(`/api${path}`, { method, headers: { cookie }, body: body === undefined ? undefined : JSON.stringify(body) })
+const call = (method: string, path: string, token = '', body?: unknown) =>
+  app.request(`/api${path}`, {
+    method,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+
+const PHONE = '98765 43210'
+const login = (email: string, phone = PHONE) => call('POST', '/login', '', { email, phone })
+const tokenFrom = async (response: Response) => ((await response.json()) as { token: string }).token
 
 async function signIn(email: string, name?: string): Promise<string> {
-  await call('POST', '/login/code', '', { email })
-  const response = await call('POST', '/login', '', { email, code: codes.get(email.toLowerCase()) })
+  const response = await login(email)
   expect(response.status).toBe(200)
-  const cookie = response.headers.get('set-cookie')!.split(';')[0]
-  if (name) await call('PUT', '/me', cookie, { name })
-  return cookie
+  const token = await tokenFrom(response)
+  if (name) await call('PUT', '/me', token, { name })
+  return token
 }
 
-const save = (cookie: string, key: string, board: Board, elapsedMs = 1000, hintsUsed = 0) =>
-  call('PUT', `/games/${key}`, cookie, { board, elapsedMs, hintsUsed })
-const overview = async (cookie: string) =>
-  (await (await call('GET', `/overview?today=${TODAY}`, cookie)).json()) as Overview
-const scores = async (cookie: string, key = 'level:1') =>
-  (await (await call('GET', `/games/${key}/scores`, cookie)).json()) as Scores
+const save = (token: string, key: string, board: Board, elapsedMs = 1000, hintsUsed = 0) =>
+  call('PUT', `/games/${key}`, token, { board, elapsedMs, hintsUsed })
+const overview = async (token: string) =>
+  (await (await call('GET', `/overview?today=${TODAY}`, token)).json()) as Overview
+const scores = async (token: string, key = 'level:1') =>
+  (await (await call('GET', `/games/${key}/scores`, token)).json()) as Scores
 
 describe('signing in', () => {
   it('blocks everything until you sign in', async () => {
@@ -75,81 +71,122 @@ describe('signing in', () => {
       ['PUT', '/me'],
     ]) {
       expect((await call(method, path)).status, path).toBe(401)
-      expect((await call(method, path, 'tango_session=made-up')).status, path).toBe(401)
+      expect((await call(method, path, 'made-up')).status, path).toBe(401)
     }
     expect(await (await call('GET', '/session')).json()).toEqual({ player: null })
   })
 
-  it('signs in with the emailed code, ignoring case and spaces', async () => {
-    await call('POST', '/login/code', '', { email: ' Asha@Example.com ' })
-    const response = await call('POST', '/login', '', { email: 'asha@example.com', code: ` ${codes.get('asha@example.com')} ` })
-    expect(response.headers.get('set-cookie')).toMatch(/HttpOnly.*SameSite=Strict/i)
-    const cookie = response.headers.get('set-cookie')!.split(';')[0]
-    expect(await (await call('GET', '/session', cookie)).json()).toEqual({
+  it('sets up an account on the first visit', async () => {
+    const response = await login(' Asha@Example.com ')
+    expect(await (await call('GET', '/session', await tokenFrom(response))).json()).toEqual({
       player: { email: 'asha@example.com', name: null },
     })
   })
 
-  it('uses each code once', async () => {
+  it('needs the same phone number after that, however it is typed', async () => {
+    const first = await signIn('asha@example.com', 'Asha')
+    await save(first, 'level:1', solutionOf(1))
+    for (const phone of ['9876543210', '+91 98765 43210', '098765-43210', '(987) 654.3210']) {
+      const response = await login('ASHA@example.com', phone)
+      expect(response.status, phone).toBe(200)
+      expect((await overview(await tokenFrom(response))).level).toBe(2)
+    }
+    const wrong = await login('asha@example.com', '9876543211')
+    expect(wrong.status).toBe(401)
+    expect(await wrong.json()).not.toHaveProperty('token')
+  })
+
+  it('lets only one of two first sign-ins at the same moment set the number', async () => {
+    const both = await Promise.all([login('asha@example.com', '9876543210'), login('asha@example.com', '9000000000')])
+    expect(both.map((response) => response.status).sort()).toEqual([200, 401])
+  })
+
+  it('refuses things that are not an email or a phone number', async () => {
+    for (const email of ['', 'asha', 'asha@example']) expect((await login(email)).status, email).toBe(400)
+    for (const phone of ['', '12345', 'call me', '1234567890123456']) {
+      expect((await login('asha@example.com', phone)).status, phone).toBe(400)
+    }
+    expect((await call('POST', '/login', '', { email: 'asha@example.com', phone: 9876543210 })).status).toBe(400)
+  })
+
+  it('stops guessing after ten tries, for fifteen minutes', async () => {
     await signIn('asha@example.com')
-    const again = await call('POST', '/login', '', { email: 'asha@example.com', code: codes.get('asha@example.com') })
-    expect(again.status).toBe(401)
+    for (let i = 0; i < 9; i++) expect((await login('asha@example.com', `900000000${i}`)).status).toBe(401)
+    expect((await login('asha@example.com')).status).toBe(429)
+    clock += 15 * 60_000
+    expect((await login('asha@example.com')).status).toBe(200)
   })
 
-  it('stops a code after ten minutes or five wrong tries', async () => {
-    const email = 'asha@example.com'
-    await call('POST', '/login/code', '', { email })
-    clock += 10 * 60_000
-    expect((await call('POST', '/login', '', { email, code: codes.get(email) })).status).toBe(401)
-
-    await call('POST', '/login/code', '', { email })
-    for (let i = 0; i < 5; i++) await call('POST', '/login', '', { email, code: 'nope' })
-    expect((await call('POST', '/login', '', { email, code: codes.get(email) })).status).toBe(401)
-  })
-
-  it('limits codes per email per hour', async () => {
-    const send = async () => (await call('POST', '/login/code', '', { email: 'asha@example.com' })).status
-    for (let i = 0; i < 5; i++) expect(await send()).toBe(200)
-    expect(await send()).toBe(429)
-    clock += 60 * 60_000
-    expect(await send()).toBe(200)
-  })
-
-  it('sends nothing to people who are not invited, without saying so', async () => {
+  it('answers an uninvited email just like a wrong number', async () => {
     start({ invited: ['asha@example.com'] })
-    const stranger = await call('POST', '/login/code', '', { email: 'stranger@example.com' })
-    const guest = await call('POST', '/login/code', '', { email: 'asha@example.com' })
-    expect([stranger.status, await stranger.json()]).toEqual([guest.status, await guest.json()])
-    expect([...codes.keys()]).toEqual(['asha@example.com'])
+    await signIn('asha@example.com')
+    const stranger = await login('stranger@example.com')
+    const wrong = await login('asha@example.com', '9000000000')
+    expect([stranger.status, await stranger.json()]).toEqual([wrong.status, await wrong.json()])
+    expect(stranger.status).toBe(401)
+  })
+
+  it('keeps no readable phone number', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
+    start({ db: join(dir, 'tango.db') })
+    await signIn('asha@example.com')
+    const rows = new DatabaseSync(join(dir, 'tango.db')).prepare('SELECT * FROM players').all()
+    expect(rows).toHaveLength(1)
+    expect(JSON.stringify(rows)).not.toContain('9876543210')
+    rmSync(dir, { recursive: true })
+  })
+
+  it('lets players from the emailed-code days set a number', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
+    const db = join(dir, 'tango.db')
+    const old = new DatabaseSync(db)
+    old.exec(`CREATE TABLE players (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP) STRICT;
+      CREATE TABLE login_codes (email TEXT PRIMARY KEY) STRICT;
+      INSERT INTO players (email, name) VALUES ('asha@example.com', 'Asha')`)
+    old.close()
+    start({ db })
+    const token = await signIn('asha@example.com')
+    expect(await (await call('GET', '/session', token)).json()).toMatchObject({ player: { name: 'Asha' } })
+    expect((await login('asha@example.com', '9000000000')).status).toBe(401)
+    rmSync(dir, { recursive: true })
   })
 
   it('ends the session of someone taken off the list', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tango-'))
     const db = join(dir, 'tango.db')
     start({ db, invited: ['asha@example.com'] })
-    const cookie = await signIn('asha@example.com')
+    const token = await signIn('asha@example.com')
     start({ db, invited: ['ben@example.com'] })
-    expect((await call('GET', '/games/level:1', cookie)).status).toBe(401)
+    expect((await call('GET', '/games/level:1', token)).status).toBe(401)
     rmSync(dir, { recursive: true })
   })
 
-  it('says so when the email could not be sent', async () => {
-    mailWorks = false
-    expect((await call('POST', '/login/code', '', { email: 'asha@example.com' })).status).toBe(502)
-    expect((await call('POST', '/login/code', '', { email: 'not-an-email' })).status).toBe(400)
+  it('keeps you signed in for 180 days, across restarts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tango-'))
+    const db = join(dir, 'tango.db')
+    start({ db })
+    const token = await signIn('asha@example.com', 'Asha')
+    const player = async () => ((await (await call('GET', '/session', token)).json()) as { player: unknown }).player
+    clock += 179 * 86_400_000
+    start({ db })
+    expect(await player()).toMatchObject({ name: 'Asha' })
+    clock += 2 * 86_400_000
+    expect(await player()).toBeNull()
+    rmSync(dir, { recursive: true })
   })
 
   it('signs out', async () => {
-    const cookie = await signIn('asha@example.com')
-    await call('POST', '/logout', cookie)
-    expect((await call('GET', '/games/level:1', cookie)).status).toBe(401)
+    const token = await signIn('asha@example.com')
+    await call('POST', '/logout', token)
+    expect((await call('GET', '/games/level:1', token)).status).toBe(401)
   })
 
   it('tidies names and refuses empty or long ones', async () => {
-    const cookie = await signIn('asha@example.com')
-    expect(await (await call('PUT', '/me', cookie, { name: '  Asha \n K ' })).json()).toEqual({ name: 'Asha K' })
-    expect((await call('PUT', '/me', cookie, { name: ' \n ' })).status).toBe(400)
-    expect((await call('PUT', '/me', cookie, { name: 'x'.repeat(25) })).status).toBe(400)
+    const token = await signIn('asha@example.com')
+    expect(await (await call('PUT', '/me', token, { name: '  Asha \n K ' })).json()).toEqual({ name: 'Asha K' })
+    expect((await call('PUT', '/me', token, { name: ' \n ' })).status).toBe(400)
+    expect((await call('PUT', '/me', token, { name: 'x'.repeat(25) })).status).toBe(400)
   })
 })
 
@@ -256,6 +293,7 @@ describe('scores', () => {
       { rank: 2, name: 'Asha', ms: 9000, hints: 0, you: true },
     ])
     expect(seen.you).toEqual(seen.top[1])
+    expect(seen.players).toBe(2)
     expect(JSON.stringify(seen)).not.toContain('@')
   })
 
@@ -269,12 +307,13 @@ describe('scores', () => {
     expect(seen.top).toHaveLength(10)
     expect(seen.top.some((score) => score.you)).toBe(false)
     expect(seen.you).toMatchObject({ rank: 11, name: 'Asha' })
+    expect(seen.players).toBe(11)
   })
 
   it('leaves out games that are not finished', async () => {
     const asha = await signIn('asha@example.com', 'Asha')
     await save(asha, 'level:1', level(1).givens)
-    expect(await scores(asha)).toEqual({ top: [], you: null })
+    expect(await scores(asha)).toEqual({ top: [], you: null, players: 0 })
   })
 })
 
@@ -306,25 +345,23 @@ describe('games from before there were players', () => {
   })
 })
 
-describe('settings', () => {
-  const live = {
-    NODE_ENV: 'production',
-    TANGO_INVITED_EMAILS: 'Asha@example.com, ben@example.com',
-    SMTP_URL: 'smtps://mail.example.com',
-    MAIL_FROM: 'tango@example.com',
+it('never lets a browser keep an old copy of the page', async () => {
+  for (const path of ['/', '/assets/gone-after-a-deploy.js']) {
+    expect((await app.request(path)).headers.get('cache-control')).toBe('no-cache')
   }
+})
 
-  it('needs a guest list and working email in production', () => {
-    expect(readConfig(live)).toMatchObject({ production: true, invited: new Set(['asha@example.com', 'ben@example.com']) })
+describe('settings', () => {
+  const live = { NODE_ENV: 'production', TANGO_INVITED_EMAILS: 'Asha@example.com, ben@example.com' }
+
+  it('needs a guest list in production', () => {
+    expect(readConfig(live)).toMatchObject({ invited: new Set(['asha@example.com', 'ben@example.com']) })
     expect(() => readConfig({ ...live, TANGO_INVITED_EMAILS: ' ' })).toThrow(/TANGO_INVITED_EMAILS/)
-    expect(() => readConfig({ ...live, SMTP_URL: undefined })).toThrow(/SMTP_URL/)
-    expect(() => readConfig({ ...live, MAIL_FROM: undefined })).toThrow(/MAIL_FROM/)
   })
 
   it('needs nothing locally, but refuses mistakes', () => {
-    expect(readConfig({})).toMatchObject({ production: false, invited: null, smtp: null, port: 8787 })
+    expect(readConfig({})).toMatchObject({ invited: null, port: 8787 })
     expect(() => readConfig({ TANGO_INVITED_EMAILS: 'asha' })).toThrow(/not an email/)
-    expect(() => readConfig({ SMTP_URL: 'smtps://mail.example.com' })).toThrow(/both/)
   })
 })
 

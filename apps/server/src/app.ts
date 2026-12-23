@@ -2,18 +2,17 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { compress } from 'hono/compress'
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { secureHeaders } from 'hono/secure-headers'
 import type { Board, Player } from '@tango/shared/types'
 import type { Accounts, SignedIn } from './accounts.ts'
 import { RequestError } from './errors.ts'
 import type { GameService, SaveInput } from './service.ts'
 
-const COOKIE = 'tango_session'
 const MAX_ELAPSED_MS = 1000 * 60 * 60 * 24 * 365
 
-type Options = { service: GameService; accounts: Accounts; secureCookies: boolean }
+type Options = { service: GameService; accounts: Accounts }
 
-export function createApp({ service, accounts, secureCookies }: Options) {
+export function createApp({ service, accounts }: Options) {
   const app = new Hono<{ Variables: { player: SignedIn } }>()
 
   app.onError((error, c) => {
@@ -23,40 +22,29 @@ export function createApp({ service, accounts, secureCookies }: Options) {
   })
 
   app.use(compress())
+  // The login token is readable by scripts, so only this site's own scripts may run.
+  app.use(secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"], frameAncestors: ["'none'"] } }))
   app.use('/api/*', bodyLimit({ maxSize: 4096 }))
 
   app.get('/api/health', (c) => c.json({ ok: true }))
 
   app.get('/api/session', (c) => {
-    const player = accounts.playerFor(getCookie(c, COOKIE))
+    const player = accounts.playerFor(tokenOf(c))
     return c.json({ player: player && publicPlayer(player) })
   })
 
-  app.post('/api/login/code', async (c) => {
-    await accounts.sendCode((await textFields(c)).email)
-    return c.json({ ok: true })
-  })
-
   app.post('/api/login', async (c) => {
-    const { email, code } = await textFields(c)
-    setCookie(c, COOKIE, accounts.verify(email, code), {
-      httpOnly: true,
-      sameSite: 'Strict',
-      secure: secureCookies,
-      path: '/',
-      maxAge: 60 * 60 * 24 * 180,
-    })
-    return c.json({ ok: true })
+    const { email, phone } = await textFields(c)
+    return c.json({ token: await accounts.signIn(email, phone) })
   })
 
   app.post('/api/logout', (c) => {
-    accounts.signOut(getCookie(c, COOKIE))
-    deleteCookie(c, COOKIE, { path: '/' })
+    accounts.signOut(tokenOf(c))
     return c.json({ ok: true })
   })
 
   app.use('/api/*', async (c, next) => {
-    const player = accounts.playerFor(getCookie(c, COOKIE))
+    const player = accounts.playerFor(tokenOf(c))
     if (!player) return c.json({ error: 'Sign in to play.' }, 401)
     c.set('player', player)
     await next()
@@ -75,22 +63,26 @@ export function createApp({ service, accounts, secureCookies }: Options) {
   app.all('/api/*', (c) => c.json({ error: 'Not found.' }, 404))
 
   // Paths are from the repo root, where every script runs.
-  // Built files have a hash in their name, so browsers can keep them for good.
-  app.use('/assets/*', async (c, next) => {
+  // Built files have a hash in their name, so browsers can keep them for good. The page itself is checked
+  // every time, or a phone could keep an old page that asks for files a deploy has removed.
+  app.use('*', async (c, next) => {
     await next()
-    if (c.res.ok) c.header('Cache-Control', 'public, max-age=31536000, immutable')
+    const hashed = c.req.path.startsWith('/assets/') && c.res.ok
+    c.header('Cache-Control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache')
   })
   app.use('*', serveStatic({ root: './apps/web/dist' }))
   return app
 }
 
+const tokenOf = (c: Context) => /^Bearer (\S+)$/.exec(c.req.header('authorization') ?? '')?.[1]
+
 const publicPlayer = ({ email, name }: SignedIn): Player => ({ email, name })
 
 /** The text fields of a JSON body. Missing or non-text ones read as empty. */
-async function textFields(c: Context): Promise<Record<'email' | 'code' | 'name', string>> {
+async function textFields(c: Context): Promise<Record<'email' | 'phone' | 'name', string>> {
   const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>
   const text = (value: unknown) => (typeof value === 'string' ? value : '')
-  return { email: text(body.email), code: text(body.code), name: text(body.name) }
+  return { email: text(body.email), phone: text(body.phone), name: text(body.name) }
 }
 
 function parseSave(body: unknown): SaveInput | null {

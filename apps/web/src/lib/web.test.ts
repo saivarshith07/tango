@@ -1,12 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { puzzleFor } from '@tango/shared/catalog'
 import type { Hint } from '@tango/shared/hints'
 import { solveByLogic } from '@tango/shared/solver'
 import { EMPTY, MOON, SUN, type Board } from '@tango/shared/types'
-import { ApiError, localToday, type Snapshot } from './api.ts'
-import { formatTime, nameFromEmail } from './format.ts'
+import { ApiError, api, localToday, type Snapshot } from './api.ts'
+import { formatTime, hintsLabel, initialsOf, nameFromEmail } from './format.ts'
 import { gameReducer, startState, type GameAction, type GameState } from './gameReducer.ts'
+import { backFrom, openOnLevels } from './route.ts'
 import { Saver } from './saver.ts'
+import { readToken, storeToken } from './session.ts'
 
 const puzzle = puzzleFor({ kind: 'level', level: 1 })
 const solution = solveByLogic(puzzle)!
@@ -100,7 +102,74 @@ it('formats times and dates', () => {
   expect(localToday(new Date(2027, 0, 5, 23, 59))).toBe('2027-01-05')
 })
 
+it('labels hints and shortens names', () => {
+  expect([0, 1, 2].map(hintsLabel)).toEqual(['No hints', '1 hint', '2 hints'])
+  expect(['Asha', 'asha k', 'Ana Maria Lopez', '😀 Sam'].map(initialsOf)).toEqual(['A', 'AK', 'AL', '😀S'])
+})
+
 it('suggests a name from an email', () => {
   const emails = ['asha.k+games@example.com', 'ben_lee92@example.com', 'sam@example.com', '123@example.com']
   expect(emails.map(nameFromEmail)).toEqual(['Asha K', 'Ben Lee', 'Sam', ''])
+})
+
+describe('login token', () => {
+  afterEach(() => void vi.unstubAllGlobals())
+
+  it('is kept in localStorage until sign out', () => {
+    const kept = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => kept.set(key, value),
+      removeItem: (key: string) => kept.delete(key),
+    })
+    storeToken('abc')
+    expect([...kept.values()]).toEqual(['abc'])
+    expect(readToken()).toBe('abc')
+    storeToken(null)
+    expect(kept.size).toBe(0)
+    expect(readToken()).toBeNull()
+  })
+
+  it('is removed on sign out even when the server cannot be reached', async () => {
+    const kept = new Map([['tango.token', 'abc']])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => kept.get(key) ?? null,
+      removeItem: (key: string) => kept.delete(key),
+    })
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('offline')))
+    await api.logout()
+    expect(kept.size).toBe(0)
+  })
+
+  it('still works for this visit when storage is blocked', () => {
+    const blocked = () => {
+      throw new Error('blocked')
+    }
+    vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked, removeItem: blocked })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    storeToken('abc')
+    expect(readToken()).toBe('abc')
+    expect(warn).toHaveBeenCalledOnce()
+    storeToken(null)
+    expect(readToken()).toBeNull()
+  })
+})
+
+describe('pages', () => {
+  afterEach(() => void vi.unstubAllGlobals())
+
+  it('sends the back arrow from a level to the levels, and from other pages home', () => {
+    expect(['/', '/levels', '/levels/7', '/daily', '/name'].map(backFrom)).toEqual([null, '/', '/levels', '/', '/'])
+  })
+
+  it('opens on the levels, but leaves a link to another page alone', () => {
+    const opened = (hash: string) => {
+      const replace = vi.fn()
+      vi.stubGlobal('window', { location: { hash, replace } })
+      openOnLevels()
+      return replace.mock.calls
+    }
+    expect(['', '#/'].map(opened)).toEqual([[['#/levels']], [['#/levels']]])
+    expect(['#/levels/7', '#/daily'].map(opened)).toEqual([[], []])
+  })
 })

@@ -35,7 +35,7 @@ export type Player = { email: string; name: string | null }
 
 export type Score = Run & { rank: number; name: string; you: boolean }
 
-/** Fastest first. `you` is there even when you're below the top of the list. */
-export type Scores = { top: Score[]; you: Score | null }
+/** Fastest first, out of `players` who finished. `you` is there even when you're below the top of the list. */
+export type Scores = { top: Score[]; you: Score | null; players: number }
 
 export const opposite = (mark: Mark): Mark => (mark === SUN ? MOON : SUN)

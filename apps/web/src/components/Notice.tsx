@@ -13,7 +13,7 @@ export function Notice({ message, onRetry }: { message: string; onRetry: () => v
   )
 }
 
-/** A failed load: goes back to the passcode screen when the session has ended. */
+/** A failed load: goes back to the sign-in screen when the session has ended. */
 export function LoadFailure({ failure, onRetry, onSignedOut }: { failure: Failure; onRetry: () => void; onSignedOut: () => void }) {
   const signedOut = failure.code === 401
   useEffect(() => {

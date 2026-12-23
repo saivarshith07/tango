@@ -4,26 +4,15 @@ import { useAction } from '../lib/useAction.ts'
 
 export function LoginScreen({ onSignedIn }: { onSignedIn: () => void }) {
   const [email, setEmail] = useState('')
-  const [code, setCode] = useState('')
-  const [codeSent, setCodeSent] = useState(false)
+  const [phone, setPhone] = useState('')
   const { run, busy, error } = useAction()
 
   const submit = (event: SubmitEvent) => {
     event.preventDefault()
     void run(async () => {
-      if (codeSent) {
-        await api.login(email, code)
-        onSignedIn()
-      } else {
-        await api.sendCode(email)
-        setCodeSent(true)
-      }
+      await api.login(email, phone)
+      onSignedIn()
     })
-  }
-
-  const startOver = () => {
-    setCode('')
-    setCodeSent(false)
   }
 
   return (
@@ -31,43 +20,28 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: () => void }) {
       <img src="/icon.svg" alt="" width="128" height="128" />
       <h1>Tango</h1>
       <form className="actions" onSubmit={submit}>
-        {codeSent ? (
-          <>
-            <p>If {email.trim()} is invited, a 6-digit code is on its way. Check spam if you don't see it.</p>
-            <label htmlFor="code">Code</label>
-            <input
-              id="code"
-              key="code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              autoFocus
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-            />
-          </>
-        ) : (
-          <>
-            <label htmlFor="email">Email</label>
-            <input
-              id="email"
-              key="email"
-              type="email"
-              autoComplete="email"
-              autoFocus
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          </>
-        )}
+        <label htmlFor="email">Email</label>
+        <input
+          id="email"
+          type="email"
+          autoComplete="email"
+          autoFocus
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+        />
+        <label htmlFor="phone">Phone number</label>
+        <input
+          id="phone"
+          type="tel"
+          autoComplete="tel"
+          value={phone}
+          onChange={(event) => setPhone(event.target.value)}
+        />
+        <p>First time here? This sets up your account. Use the same two next time.</p>
         {error && <p role="alert">{error}</p>}
-        <button className="pill light" disabled={busy || !(codeSent ? code : email).trim()}>
-          {codeSent ? 'Sign in' : 'Email me a code'}
+        <button className="pill light" disabled={busy || !email.trim() || !phone.trim()}>
+          Sign in
         </button>
-        {codeSent && (
-          <button type="button" className="pill outline-light" onClick={startOver}>
-            Change email or get a new code
-          </button>
-        )}
       </form>
     </main>
   )

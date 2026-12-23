@@ -1,4 +1,5 @@
 import type { Board, Game, Overview, Player, Puzzle, Scores } from '@tango/shared/types'
+import { readToken, storeToken } from './session.ts'
 
 export type OpenGame = { puzzle: Puzzle; game: Game }
 export type Snapshot = { board: Board; elapsedMs: number; hintsUsed: number }
@@ -13,9 +14,11 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = readToken()
+  const headers = { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }
   let response: Response
   try {
-    response = await fetch(`/api${path}`, { headers: { 'content-type': 'application/json' }, ...init })
+    response = await fetch(`/api${path}`, { headers, ...init })
   } catch {
     throw new ApiError(0, "Can't reach the server. Check your connection.")
   }
@@ -28,9 +31,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   session: () => request<{ player: Player | null }>('/session'),
-  sendCode: (email: string) => request('/login/code', { method: 'POST', body: JSON.stringify({ email }) }),
-  login: (email: string, code: string) => request('/login', { method: 'POST', body: JSON.stringify({ email, code }) }),
-  logout: () => request('/logout', { method: 'POST' }),
+  login: async (email: string, phone: string) => {
+    const body = JSON.stringify({ email, phone })
+    storeToken((await request<{ token: string }>('/login', { method: 'POST', body })).token)
+  },
+  /** Always signs this browser out. If the server can't be told, its copy of the login just runs out. */
+  logout: async () => {
+    await request('/logout', { method: 'POST' }).catch(() => {})
+    storeToken(null)
+  },
   rename: (name: string) => request('/me', { method: 'PUT', body: JSON.stringify({ name }) }),
   overview: () => request<Overview>(`/overview?today=${localToday()}`),
   open: (key: string) => request<OpenGame>(`/games/${key}`),
