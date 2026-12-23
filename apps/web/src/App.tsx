@@ -2,9 +2,9 @@ import { useState } from 'react'
 import { dailyKey, levelKey } from '@tango/shared/catalog'
 import { FriendsScreen } from './components/FriendsScreen.tsx'
 import { GameScreen } from './components/GameScreen.tsx'
+import { HomeScreen } from './components/HomeScreen.tsx'
 import { Header } from './components/Header.tsx'
 import { HowToPlay } from './components/HowToPlay.tsx'
-import { LevelsScreen } from './components/LevelsScreen.tsx'
 import { LoginScreen } from './components/LoginScreen.tsx'
 import { NameScreen } from './components/NameScreen.tsx'
 import { Notice } from './components/Notice.tsx'
@@ -54,7 +54,7 @@ function Screen({ route, name, admin, onSessionChange }: ScreenProps) {
     const key = levelKey(Number(level[1]))
     return <GameScreen key={key} gameKey={key} onSignedOut={onSessionChange} />
   }
-  return <LevelsScreen name={name} admin={admin} onSignedOut={onSessionChange} />
+  return <HomeScreen name={name} admin={admin} onSignedOut={onSessionChange} />
 }
 
 /** Holds on to the day it was opened, so midnight can't swap the puzzle mid-game. */
