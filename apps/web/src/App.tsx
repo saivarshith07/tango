@@ -5,7 +5,7 @@ import { GameScreen } from './components/GameScreen.tsx'
 import { HomeScreen } from './components/HomeScreen.tsx'
 import { Header } from './components/Header.tsx'
 import { HowToPlay } from './components/HowToPlay.tsx'
-import { LoginScreen } from './components/LoginScreen.tsx'
+import { LoginScreen, NotInvitedScreen } from './components/LoginScreen.tsx'
 import { NameScreen } from './components/NameScreen.tsx'
 import { Notice } from './components/Notice.tsx'
 import { api, localToday } from './lib/api.ts'
@@ -20,8 +20,9 @@ export function App() {
 
   if (session.status === 'loading') return <div className="slate" />
   if (session.status === 'failed') return <Notice message={session.message} onRetry={session.reload} />
-  const { player } = session.data
-  if (!player) return <LoginScreen onSignedIn={session.reload} />
+  const { signedIn, email, player } = session.data
+  if (!signedIn) return <LoginScreen onSignedIn={session.reload} />
+  if (!player) return <NotInvitedScreen email={email} onSignedOut={session.reload} />
   if (!player.name) return <NameScreen current={nameFromEmail(player.email)} onSaved={session.reload} askSkill />
 
   return (

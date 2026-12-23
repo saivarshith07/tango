@@ -1,105 +1,101 @@
 import { useState, type ReactNode, type SubmitEvent } from 'react'
-import type { Difficulty } from '@tango/shared/generator'
-import { api, type FoundEmail } from '../lib/api.ts'
-import { nameFromEmail } from '../lib/format.ts'
+import { api } from '../lib/api.ts'
 import { useAction } from '../lib/useAction.ts'
-import { SkillChoice } from './SkillChoice.tsx'
 import { ICON_URL } from './Icons.tsx'
 
-type Found = FoundEmail & { email: string }
-type StepProps = { found: Found; onBack: () => void; onSignedIn: () => void }
-
-/** Email first. A new player then sets up their account; a returning one only types their phone number. */
+/** Two steps: the person's email, then the code sent to it. */
 export function LoginScreen({ onSignedIn }: { onSignedIn: () => void }) {
-  const [found, setFound] = useState<Found | null>(null)
-  if (!found) return <EmailStep onFound={setFound} />
-  const Step = found.known ? ReturnStep : SetupStep
-  return <Step found={found} onBack={() => setFound(null)} onSignedIn={onSignedIn} />
+  const [sentTo, setSentTo] = useState<string | null>(null)
+  if (sentTo) return <CodeStep email={sentTo} onBack={() => setSentTo(null)} onSignedIn={onSignedIn} />
+  return <EmailStep onSent={setSentTo} />
 }
 
-function EmailStep({ onFound }: { onFound: (found: Found) => void }) {
+function EmailStep({ onSent }: { onSent: (email: string) => void }) {
   const [email, setEmail] = useState('')
   const { run, busy, error } = useAction()
+  const address = email.trim()
   const submit = (event: SubmitEvent) => {
     event.preventDefault()
-    void run(async () => onFound({ email: email.trim(), ...(await api.checkEmail(email)) }))
+    void run(() => api.sendCode(address).then(() => onSent(address)))
   }
   return (
-    <Gate title="Tango" note="Sign in or join with your email.">
+    <Gate title="Tango" note="Sign in or join with your email. We'll send you a code.">
       <form className="actions" onSubmit={submit}>
         <label htmlFor="email">Email</label>
         <input id="email" type="email" autoComplete="email" autoFocus value={email} onChange={(event) => setEmail(event.target.value)} />
         {error && <p role="alert">{error}</p>}
-        <button className="pill light" disabled={busy || !email.trim()}>
-          Continue
+        <button className="pill light" disabled={busy || !address}>
+          {busy ? 'Sending…' : 'Email me a code'}
+        </button>
+        {/* For phones that reload the page while the person is in their mail. */}
+        <button type="button" className="link" disabled={!address} onClick={() => onSent(address)}>
+          I already have a code
         </button>
       </form>
     </Gate>
   )
 }
 
-function ReturnStep({ found, onBack, onSignedIn }: StepProps) {
-  const [phone, setPhone] = useState('')
+function CodeStep({ email, onBack, onSignedIn }: { email: string; onBack: () => void; onSignedIn: () => void }) {
+  const [code, setCode] = useState('')
+  const [resent, setResent] = useState(false)
   const { run, busy, error } = useAction()
   const submit = (event: SubmitEvent) => {
     event.preventDefault()
-    void run(() => api.login(found.email, phone).then(onSignedIn))
+    setResent(false)
+    void run(() => api.logIn(email, code).then(onSignedIn))
+  }
+  const resend = () => {
+    setResent(false)
+    void run(async () => {
+      await api.sendCode(email)
+      setCode('')
+      setResent(true)
+    })
   }
   return (
-    <Gate title={found.name ? `Welcome back, ${found.name}` : 'Welcome back'} note={found.email}>
+    <Gate title="Check your email" note={`Enter the code we sent to ${email}. If you can't find it, look in your spam folder.`}>
       <form className="actions" onSubmit={submit}>
-        <SecretField admin={found.admin} returning value={phone} onChange={setPhone} />
+        <label htmlFor="code">Code</label>
+        <input
+          id="code"
+          className="code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          autoFocus
+          value={code}
+          onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 10))}
+        />
         {error && <p role="alert">{error}</p>}
-        <button className="pill light" disabled={busy || !phone.trim()}>
+        <p role="status">{resent && 'New code sent.'}</p>
+        <button className="pill light" disabled={busy || code.length < 6}>
           Sign in
         </button>
-        <BackLink onBack={onBack} />
+        <div className="links">
+          <button type="button" className="link" disabled={busy} onClick={resend}>
+            Send a new code
+          </button>
+          <button type="button" className="link" disabled={busy} onClick={onBack}>
+            Use another email
+          </button>
+        </div>
       </form>
     </Gate>
   )
 }
 
-function SetupStep({ found, onBack, onSignedIn }: StepProps) {
-  const [name, setName] = useState(found.name ?? nameFromEmail(found.email))
-  const [phone, setPhone] = useState('')
-  const [start, setStart] = useState<Difficulty>('easy')
+/** For someone who signed in with an email that isn't on the list. */
+export function NotInvitedScreen({ email, onSignedOut }: { email: string | null; onSignedOut: () => void }) {
   const { run, busy, error } = useAction()
-  const submit = (event: SubmitEvent) => {
-    event.preventDefault()
-    void run(() => api.login(found.email, phone, { name, start }).then(onSignedIn))
-  }
   return (
-    <Gate title="Welcome to Tango" note={`Set up your ${found.admin ? 'admin ' : ''}account for ${found.email}.`}>
-      <form className="actions" onSubmit={submit}>
-        <label htmlFor="name">Name</label>
-        <input id="name" autoComplete="nickname" maxLength={24} value={name} onChange={(event) => setName(event.target.value)} />
-        <p>Other players see it next to your times.</p>
-        <SecretField admin={found.admin} value={phone} onChange={setPhone} />
-        <p>{found.admin ? "At least 8 characters. You'll sign in with it next time." : "You'll sign in with this number next time."}</p>
-        <SkillChoice value={start} onChange={setStart} />
-        {error && <p role="alert">{error}</p>}
-        <button className="pill light" disabled={busy || !name.trim() || !phone.trim()}>
-          Start playing
+    <Gate title="Not on the list" note={`${email ?? 'This email'} isn't invited. Ask the person who runs Tango to add it.`}>
+      <div className="actions">
+        <button className="pill light" disabled={busy} onClick={() => run(() => api.logout().then(onSignedOut))}>
+          Use another email
         </button>
-        <BackLink onBack={onBack} />
-      </form>
+        {error && <p role="alert">{error}</p>}
+      </div>
     </Gate>
-  )
-}
-
-type SecretProps = { admin: boolean; returning?: boolean; value: string; onChange: (value: string) => void }
-
-/** A friend's phone number, or the admin's password. */
-function SecretField({ admin, returning = false, value, onChange }: SecretProps) {
-  const label = admin ? 'Password' : returning ? 'Your phone number' : 'Phone number'
-  const kind = admin
-    ? ({ type: 'password', autoComplete: returning ? 'current-password' : 'new-password' } as const)
-    : ({ type: 'tel', autoComplete: 'tel' } as const)
-  return (
-    <>
-      <label htmlFor="phone">{label}</label>
-      <input id="phone" {...kind} autoFocus={returning} value={value} onChange={(event) => onChange(event.target.value)} />
-    </>
   )
 }
 
@@ -110,10 +106,4 @@ const Gate = ({ title, note, children }: { title: string; note: string; children
     <p className="tagline">{note}</p>
     {children}
   </main>
-)
-
-const BackLink = ({ onBack }: { onBack: () => void }) => (
-  <button type="button" className="link" onClick={onBack}>
-    Use another email
-  </button>
 )

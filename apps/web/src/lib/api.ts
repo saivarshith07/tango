@@ -3,11 +3,10 @@ import type { Difficulty } from '@tango/shared/generator'
 import { overviewOf, type PlayerProgress } from '@tango/shared/progress'
 import { isSolved, respectsGivens } from '@tango/shared/rules'
 import type { Board, Friend, Game, Overview, Player, Puzzle, Scores } from '@tango/shared/types'
-import { readToken, storeToken } from './session.ts'
+import { db } from './backend.ts'
 
 export type OpenGame = { puzzle: Puzzle; game: Game }
 export type Snapshot = { board: Board; elapsedMs: number; hintsUsed: number }
-export type FoundEmail = { known: boolean; name: string | null; admin: boolean }
 
 /** The backend keeps a board as 36 digits. */
 type StoredGame = Omit<Game, 'board'> & { board: string }
@@ -21,29 +20,31 @@ export class ApiError extends Error {
   }
 }
 
-/** Online these point at Supabase. Left empty, calls go to the stand-in that `npm run dev` starts. */
-const BACKEND: string = import.meta.env?.VITE_SUPABASE_URL ?? ''
-const KEY: string = import.meta.env?.VITE_SUPABASE_KEY ?? ''
+const NOT_INVITED = "This email isn't invited. Ask the person who runs Tango to add it."
 
-/** Calls one of the backend's `tango_` functions. `withToken` adds the login token as `p_token`. */
-async function call<T>(name: string, args: Record<string, unknown> = {}, { withToken = true, keepalive = false } = {}): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(`${BACKEND}/rest/v1/rpc/tango_${name}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(KEY && { apikey: KEY }) },
-      body: JSON.stringify(withToken ? { p_token: readToken(), ...args } : args),
-      keepalive,
-    })
-  } catch {
-    throw new ApiError(0, "Can't reach the server. Check your connection.")
-  }
-  const body = (await response.json().catch(() => undefined)) as (T & { code?: string; message?: string }) | undefined
-  if (response.ok && body !== undefined) return body
+/** Calls one of the backend's `tango_` functions as whoever is signed in. */
+async function call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  const { data, error, status } = await db.rpc(`tango_${name}`, args)
+  if (!error) return data as T
+  if (!status) throw new ApiError(0, "Can't reach the server. Check your connection.")
   // Only messages the backend wrote for players are shown; anything else is the database talking.
-  const written = body?.code === undefined || body.code.startsWith('PT')
-  throw new ApiError(response.status, (written && body?.message) || 'The server had a problem. Try again.')
+  const written = error.code?.startsWith('PT')
+  throw new ApiError(written ? Number(error.code.slice(2)) : status, written ? error.message : 'The server had a problem. Try again.')
 }
+
+type AuthFailure = { name?: string; message: string; status?: number; code?: string }
+
+/** Says what went wrong with a code, in words for the player. */
+function signInFailure(error: AuthFailure): ApiError {
+  if (error.name === 'AuthRetryableFetchError' && !error.status) return new ApiError(0, "Can't reach the server. Check your connection.")
+  if (error.message.includes('not_invited')) return new ApiError(403, NOT_INVITED)
+  if (error.code === 'otp_expired') return new ApiError(401, 'That code is wrong or too old. Use the newest email, or send a new code.')
+  if (error.code?.endsWith('rate_limit')) return new ApiError(429, 'Too many tries. Wait a minute, then try again.')
+  return new ApiError(error.status ?? 500, 'Something went wrong. Please try again.')
+}
+
+/** `signedIn` with `invited` false is someone whose email is not on the list. */
+export type Session = { signedIn: boolean; email: string | null; invited: boolean; player: Player | null }
 
 const puzzleOf = (key: string): Puzzle => {
   const ref = parseKey(key)
@@ -54,20 +55,24 @@ const puzzleOf = (key: string): Puzzle => {
 const toGame = (stored: StoredGame): Game => ({ ...stored, board: [...stored.board].map(Number) as Board })
 
 export const api = {
-  session: async (): Promise<{ player: Player | null }> => (readToken() ? call('session') : { player: null }),
-  /** Whether an invited email has an account yet. */
-  checkEmail: (email: string) => call<FoundEmail>('check_email', { p_email: email }, { withToken: false }),
-  /** `secret` is a friend's phone number or the admin's password. `setup` comes with a new player's first sign-in. */
-  login: async (email: string, secret: string, setup?: { name: string; start: Difficulty }) => {
-    const args = { p_email: email, p_secret: secret, p_name: setup?.name, p_start: setup?.start }
-    const { token } = await call<{ token?: string }>('sign_in', args, { withToken: false })
-    if (!token) throw new ApiError(401, "That didn't work. Check what you typed and try again.")
-    storeToken(token)
+  session: async (): Promise<Session> => {
+    const { data } = await db.auth.getSession()
+    if (!data.session) return { signedIn: false, email: null, invited: false, player: null }
+    return { signedIn: true, ...(await call<Omit<Session, 'signedIn'>>('session')) }
   },
-  /** Always signs this browser out. If the backend can't be told, its copy of the login just runs out. */
+  /** Emails a sign-in code. Someone who isn't invited is told so here, and gets no email. */
+  sendCode: async (email: string) => {
+    await call('check_email', { p_email: email })
+    const { error } = await db.auth.signInWithOtp({ email: email.trim() })
+    if (error) throw signInFailure(error)
+  },
+  logIn: async (email: string, code: string) => {
+    const { error } = await db.auth.verifyOtp({ email: email.trim(), token: code, type: 'email' })
+    if (error) throw signInFailure(error)
+  },
+  /** Only this device; the person stays signed in on their others. It works offline too. */
   logout: async () => {
-    await call('sign_out').catch(() => {})
-    storeToken(null)
+    await db.auth.signOut({ scope: 'local' })
   },
   /** `start` is only sent on the first visit. */
   rename: (name: string, start?: Difficulty) => call('rename', { p_name: name, p_start: start }),
@@ -95,7 +100,7 @@ export const api = {
   scores: (key: string) => call<Scores>('scores', { p_key: key }),
   save: async (key: string, { board, elapsedMs, hintsUsed }: Snapshot): Promise<Game> => {
     const args = { p_key: key, p_board: board.join(''), p_elapsed_ms: elapsedMs, p_hints: hintsUsed, p_solved: isSolved(puzzleOf(key), board) }
-    return toGame(await call<StoredGame>('save', args, { keepalive: true }))
+    return toGame(await call<StoredGame>('save', args))
   },
 }
 

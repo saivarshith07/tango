@@ -6,11 +6,10 @@ import { isSolved } from '@tango/shared/rules'
 import { solveByLogic } from '@tango/shared/solver'
 import type { Board, Friend, Scores } from '@tango/shared/types'
 import { openLocal } from './localDatabase.ts'
-import { callRpc } from './rpc.ts'
+import { callRpc, type Claims } from './rpc.ts'
 
 const TODAY = '2026-12-23'
 const DAILY = `daily:${TODAY}`
-const PHONE = '98765 43210'
 const level = (n: number) => puzzleFor({ kind: 'level', level: n })
 const solutionOf = (n: number) => solveByLogic(level(n))!
 const text = (board: Board) => board.join('')
@@ -18,219 +17,183 @@ const text = (board: Board) => board.join('')
 let db: PGlite
 let clock: number
 
-beforeAll(async () => {
-  db = await openLocal()
-  await db.exec(`SELECT set_config('tango.hash_cost', '4', false)`) // Slow hashing is for real phone numbers.
-})
+beforeAll(async () => void (db = await openLocal()))
 
 beforeEach(async () => {
-  await db.exec('TRUNCATE tango.players, tango.sessions, tango.games, tango.login_tries, tango.invites, tango.settings')
+  await db.exec('TRUNCATE tango.players, tango.games, tango.invites, tango.settings, auth.users CASCADE')
   clock = Date.parse(`${TODAY}T10:00:00Z`)
 })
 
-/** Calls a backend function as the website does, at the test's own time. */
-async function rpc(name: string, args: Record<string, unknown>) {
+/** Calls a backend function as the website does: as `who`, at the test's own time. */
+async function rpc(name: string, args: Record<string, unknown> = {}, who: Claims | null = null) {
   await db.query(`SELECT set_config('tango.test_now', $1, false)`, [String(clock)])
-  return callRpc(db, `tango_${name}`, args)
+  return callRpc(db, `tango_${name}`, args, who)
 }
 
 const runBy = (email: string) => db.query('INSERT INTO tango.settings (admin_email) VALUES ($1)', [email])
-const login = (email: string, secret = PHONE, setup: { name?: string; start?: string } = {}) =>
-  rpc('sign_in', { p_email: email, p_secret: secret, p_name: setup.name, p_start: setup.start })
-const tokenFrom = (answer: { body: unknown }) => (answer.body as { token: string }).token
 
-async function signIn(email: string, name?: string): Promise<string> {
-  const answer = await login(email)
-  expect(answer.status).toBe(200)
-  if (name) await rpc('rename', { p_token: tokenFrom(answer), p_name: name })
-  return tokenFrom(answer)
+/** Someone Supabase has signed in by emailed code. They may or may not be invited to Tango. */
+async function verified(email: string, method = 'otp'): Promise<Claims> {
+  const { rows } = await db.query<{ id: string }>(
+    'INSERT INTO auth.users (email) VALUES ($1) ON CONFLICT (email) DO UPDATE SET email = excluded.email RETURNING id',
+    [email],
+  )
+  return { sub: rows[0].id, email, role: 'authenticated', amr: [{ method }] }
+}
+
+/** A signed-in player, with a name when one is given. */
+async function signIn(email: string, name?: string): Promise<Claims> {
+  const who = await verified(email)
+  expect((await rpc('session', {}, who)).body).toMatchObject({ invited: true })
+  if (name) await rpc('rename', { p_name: name }, who)
+  return who
 }
 
 /** `solved` is what the website works out from the puzzle, signs included. */
-const save = (token: string, key: string, board: Board, elapsedMs = 1000, hints = 0, solved = isSolved(puzzleFor(parseKey(key)!), board)) =>
-  rpc('save', { p_token: token, p_key: key, p_board: text(board), p_elapsed_ms: elapsedMs, p_hints: hints, p_solved: solved })
-const open = (token: string, key: string) => rpc('game', { p_token: token, p_key: key })
-const overview = async (token: string) =>
-  overviewOf((await rpc('overview', { p_token: token, p_today: TODAY })).body as PlayerProgress, TODAY)
-const scores = async (token: string, key = 'level:1') => (await rpc('scores', { p_token: token, p_key: key })).body as Scores
-const playerOf = async (token: string) => ((await rpc('session', { p_token: token })).body as { player: unknown }).player
+const save = (who: Claims, key: string, board: Board, elapsedMs = 1000, hints = 0, solved = isSolved(puzzleFor(parseKey(key)!), board)) =>
+  rpc('save', { p_key: key, p_board: text(board), p_elapsed_ms: elapsedMs, p_hints: hints, p_solved: solved }, who)
+const open = (who: Claims, key: string) => rpc('game', { p_key: key }, who)
+const overview = async (who: Claims) => overviewOf((await rpc('overview', { p_today: TODAY }, who)).body as PlayerProgress, TODAY)
+const scores = async (who: Claims, key = 'level:1') => (await rpc('scores', { p_key: key }, who)).body as Scores
+const playerOf = async (who: Claims | null) => ((await rpc('session', {}, who)).body as { player: unknown }).player
 
 describe('signing in', () => {
+  const calls: [string, Record<string, unknown>][] = [
+    ['overview', { p_today: TODAY }],
+    ['game', { p_key: 'level:1' }],
+    ['save', { p_key: 'level:1', p_board: text(solutionOf(1)), p_elapsed_ms: 1, p_hints: 0, p_solved: true }],
+    ['replay', { p_key: 'level:1', p_board: text(level(1).givens) }],
+    ['scores', { p_key: 'level:1' }],
+    ['rename', { p_name: 'Asha' }],
+    ['friends', {}],
+    ['invite', { p_email: 'ben@example.com' }],
+    ['remove_friend', { p_email: 'ben@example.com' }],
+  ]
+
   it('blocks everything until you sign in', async () => {
-    const calls: [string, Record<string, unknown>][] = [
-      ['overview', { p_today: TODAY }],
-      ['game', { p_key: 'level:1' }],
-      ['save', { p_key: 'level:1', p_board: text(solutionOf(1)), p_elapsed_ms: 1, p_hints: 0, p_solved: true }],
-      ['replay', { p_key: 'level:1', p_board: text(level(1).givens) }],
-      ['scores', { p_key: 'level:1' }],
-      ['rename', { p_name: 'Asha' }],
-      ['friends', {}],
-      ['invite', { p_email: 'ben@example.com' }],
-      ['remove_friend', { p_email: 'ben@example.com' }],
-    ]
+    const deleted: Claims = { sub: '00000000-0000-0000-0000-00000000000d', email: 'asha@example.com', role: 'authenticated', amr: [{ method: 'otp' }] }
     for (const [name, args] of calls) {
-      for (const token of [null, 'made-up']) expect((await rpc(name, { p_token: token, ...args })).status, name).toBe(401)
+      for (const who of [null, deleted]) expect((await rpc(name, args, who)).status, name).toBe(401)
     }
-    expect(await playerOf('made-up')).toBeNull()
+    expect((await rpc('session')).body).toEqual({ email: null, invited: false, player: null })
   })
 
-  it('checks the email first: new, returning, or not invited', async () => {
+  it('opens nothing to a password, which anyone can put on an address they do not own', async () => {
+    const withPassword = await verified('asha@example.com', 'password')
+    expect((await rpc('session', {}, withPassword)).body).toEqual({ email: null, invited: false, player: null })
+    for (const [name, args] of calls) expect((await rpc(name, args, withPassword)).status, name).toBe(401)
+    expect((await db.query('SELECT 1 FROM tango.players')).rows).toHaveLength(0)
+  })
+
+  it('makes a player the first time an invited person turns up', async () => {
+    const asha = await verified('Asha@Example.com')
+    expect((await rpc('session', {}, asha)).body).toEqual({
+      email: 'asha@example.com', invited: true, player: { email: 'asha@example.com', name: null, admin: false },
+    })
+    await rpc('session', {}, asha)
+    expect((await db.query('SELECT email FROM tango.players')).rows).toEqual([{ email: 'asha@example.com' }])
+  })
+
+  it('tells someone who is signed in but not invited so, and lets them do nothing', async () => {
     await runBy('asha@example.com')
-    const check = (email: string) => rpc('check_email', { p_email: email })
-    expect((await check(' Asha@Example.com ')).body).toEqual({ known: false, name: null, admin: true })
-    await signIn('asha@example.com', 'Asha')
-    expect((await check('asha@example.com')).body).toEqual({ known: true, name: 'Asha', admin: true })
-    expect((await check('stranger@example.com')).status).toBe(403)
-    expect((await check('asha')).status).toBe(400)
+    const stranger = await verified('stranger@example.com')
+    expect((await rpc('session', {}, stranger)).body).toEqual({ email: 'stranger@example.com', invited: false, player: null })
+    for (const [name, args] of calls) expect((await rpc(name, args, stranger)).status, name).toBe(401)
+    expect((await db.query('SELECT 1 FROM tango.players')).rows).toHaveLength(0)
   })
 
-  it('sets up an account on the first visit', async () => {
-    expect(await playerOf(tokenFrom(await login(' Asha@Example.com ')))).toEqual({ email: 'asha@example.com', name: null, admin: false })
-  })
-
-  it('sets up the name and starting level with the first sign-in', async () => {
-    const ben = tokenFrom(await login('ben@example.com', PHONE, { name: ' Ben ', start: 'medium' }))
-    expect(await playerOf(ben)).toMatchObject({ name: 'Ben' })
-    expect((await overview(ben)).level).toBe(11)
-
-    expect((await login('cara@example.com', PHONE, { name: ' ', start: 'easy' })).status).toBe(400)
-    expect((await login('cara@example.com', PHONE, { name: 'Cara', start: 'expert' })).status).toBe(400)
-    expect((await db.query('SELECT email FROM tango.players')).rows).toEqual([{ email: 'ben@example.com' }])
-
-    const again = tokenFrom(await login('ben@example.com', PHONE, { name: 'Someone else', start: 'hard' })) // Only a first sign-in sets these.
-    expect(await playerOf(again)).toMatchObject({ name: 'Ben' })
-    expect((await overview(again)).level).toBe(11)
-  })
-
-  it('needs the same phone number after that, however it is typed', async () => {
-    const first = await signIn('asha@example.com', 'Asha')
-    await save(first, 'level:1', solutionOf(1))
-    for (const phone of ['9876543210', '+91 98765 43210', '098765-43210', '(987) 654.3210']) {
-      const answer = await login('ASHA@example.com', phone)
-      expect(answer.status, phone).toBe(200)
-      expect((await overview(tokenFrom(answer))).level).toBe(2)
-    }
-    const wrong = await login('asha@example.com', '9876543211')
-    expect(wrong.status).toBe(401)
-    expect(wrong.body).not.toHaveProperty('token')
-  })
-
-  it('lets only one of two first sign-ins at the same moment set the number', async () => {
-    const both = await Promise.all([login('asha@example.com', '9876543210'), login('asha@example.com', '9000000000')])
-    expect(both.map((answer) => answer.status).sort()).toEqual([200, 401])
-  })
-
-  it('refuses things that are not an email or a phone number', async () => {
-    for (const email of ['', 'asha', 'asha@example', null]) expect((await login(email as string)).status, String(email)).toBe(400)
-    for (const phone of ['', '12345', 'call me', '1234567890123456', null]) {
-      expect((await login('asha@example.com', phone as string)).status, String(phone)).toBe(400)
-    }
-  })
-
-  it('stops guessing after ten tries, for fifteen minutes', async () => {
-    await signIn('asha@example.com')
-    for (let i = 0; i < 9; i++) expect((await login('asha@example.com', `900000000${i}`)).status).toBe(401)
-    expect((await login('asha@example.com')).status).toBe(429)
-    clock += 15 * 60_000
-    expect((await login('asha@example.com')).status).toBe(200)
-  })
-
-  it('counts tries made at the same moment', async () => {
-    await signIn('asha@example.com')
-    const all = await Promise.all(Array.from({ length: 20 }, (_, i) => login('asha@example.com', `90000000${10 + i}`)))
-    expect(all.filter((answer) => answer.status === 401)).toHaveLength(9)
-  })
-
-  it('says which is wrong: an uninvited email, or the phone number', async () => {
+  it('says whether an email is invited before any code is sent', async () => {
     await runBy('asha@example.com')
-    await rpc('invite', { p_token: await signIn('asha@example.com'), p_email: 'ben@example.com' })
-    await signIn('ben@example.com')
-    const stranger = await login('stranger@example.com')
-    const wrong = await login('ben@example.com', '9000000000')
+    const check = (email: string | null) => rpc('check_email', { p_email: email })
+    expect((await check(' Asha@Example.com ')).body).toEqual({ invited: true })
+    const stranger = await check('stranger@example.com')
     expect([stranger.status, stranger.body]).toEqual([403, expect.objectContaining({ message: expect.stringContaining("isn't invited") })])
-    expect([wrong.status, wrong.body]).toEqual([401, { message: expect.stringContaining("doesn't match") }])
-  })
-
-  it('keeps no readable phone number or login token', async () => {
-    const token = await signIn('asha@example.com')
-    const kept = JSON.stringify([
-      (await db.query('SELECT * FROM tango.players')).rows,
-      (await db.query('SELECT * FROM tango.sessions')).rows,
-    ])
-    expect(kept).toContain('asha@example.com')
-    expect(kept).not.toContain('9876543210')
-    expect(kept).not.toContain(token)
-  })
-
-  it('lets a player whose number was cleared set a new one', async () => {
-    await signIn('asha@example.com', 'Asha')
-    await db.exec('UPDATE tango.players SET phone_hash = NULL')
-    const both = await Promise.all([login('asha@example.com', '9111111111'), login('asha@example.com', '9000000000')])
-    expect(both.map((answer) => answer.status).sort()).toEqual([200, 401])
-    expect((await db.query('SELECT name FROM tango.players')).rows).toEqual([{ name: 'Asha' }])
-  })
-
-  it('keeps you signed in for 180 days', async () => {
-    const token = await signIn('asha@example.com', 'Asha')
-    clock += 179 * 86_400_000
-    expect(await playerOf(token)).toMatchObject({ name: 'Asha' })
-    clock += 2 * 86_400_000
-    expect(await playerOf(token)).toBeNull()
-  })
-
-  it('signs out', async () => {
-    const token = await signIn('asha@example.com')
-    expect((await rpc('sign_out', { p_token: token })).status).toBe(200)
-    expect((await open(token, 'level:1')).status).toBe(401)
+    for (const bad of ['asha', '', null]) expect((await check(bad)).status).toBe(400)
   })
 
   it('tidies names and refuses empty or long ones', async () => {
-    const token = await signIn('asha@example.com')
-    const rename = (name: string | null) => rpc('rename', { p_token: token, p_name: name })
+    const asha = await signIn('asha@example.com')
+    const rename = (name: string | null) => rpc('rename', { p_name: name }, asha)
     expect((await rename('  Asha \n K ')).body).toEqual({ name: 'Asha K' })
     for (const bad of [' \n ', 'x'.repeat(25), null]) expect((await rename(bad)).status).toBe(400)
-    expect(await playerOf(token)).toMatchObject({ name: 'Asha K' })
+    expect(await playerOf(asha)).toMatchObject({ name: 'Asha K' })
+  })
+})
+
+describe('signing up', () => {
+  const event = (email: string, provider = 'email') => ({ user: { email, app_metadata: { provider } } })
+  const check = async (email: string, provider?: string) =>
+    (await db.query<{ answer: unknown }>('SELECT public.tango_check_signup($1::jsonb) AS answer', [JSON.stringify(event(email, provider))])).rows[0].answer
+  const refused = { error: { http_code: 403, message: 'not_invited' } }
+
+  it('lets Supabase make a user only for someone on the list, signing up by emailed code', async () => {
+    await runBy('asha@example.com')
+    await rpc('invite', { p_email: 'ben@example.com' }, await signIn('asha@example.com'))
+    expect([await check(' Asha@Example.com '), await check('ben@example.com')]).toEqual([{}, {}])
+    expect(await check('stranger@example.com')).toEqual(refused)
+    expect(await check('ben@example.com', 'google')).toEqual(refused)
+  })
+
+  it('stays shut when nobody runs the list, even though a copy on your own computer then lets everyone play', async () => {
+    expect(await check('anyone@example.com')).toEqual(refused)
+  })
+
+  it("leaves everyone else to the other app's own check", async () => {
+    await runBy('asha@example.com')
+    await db.exec(`CREATE FUNCTION public.check_invite(event jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"asked": "the other app"}'::jsonb $$`)
+    try {
+      expect(await check('stranger@example.com')).toEqual({ asked: 'the other app' })
+      expect(await check('asha@example.com')).toEqual({})
+    } finally {
+      await db.exec('DROP FUNCTION public.check_invite(jsonb)')
+    }
+  })
+
+  it('cannot be called from the website', async () => {
+    expect((await callRpc(db, 'tango_check_signup', { p_event: event('asha@example.com') })).status).toBe(404)
   })
 })
 
 describe('invites', () => {
-  let admin: string
+  let admin: Claims
   beforeEach(async () => {
     await runBy('asha@example.com')
     admin = await signIn('asha@example.com', 'Asha')
   })
-  const invite = (email: string, token = admin) => rpc('invite', { p_token: token, p_email: email })
+  const invite = (email: string, who = admin) => rpc('invite', { p_email: email }, who)
 
   it('lets only invited people in, once the admin adds them', async () => {
-    expect((await login('ben@example.com')).status).toBe(403)
+    const ben = await verified('ben@example.com')
+    expect((await rpc('session', {}, ben)).body).toMatchObject({ invited: false })
     expect((await invite(' Ben@Example.com ')).body).toEqual([
       { email: 'asha@example.com', name: 'Asha', joined: true, admin: true, level: 1, solved: 0, lastPlayed: null },
       { email: 'ben@example.com', name: null, joined: false, admin: false, level: null, solved: 0, lastPlayed: null },
     ])
-    expect((await login('ben@example.com')).status).toBe(200)
+    expect((await rpc('session', {}, ben)).body).toMatchObject({ invited: true, player: { admin: false } })
     expect((await invite('ben')).status).toBe(400)
   })
 
-  it('signs a removed friend out at once, and keeps their times', async () => {
+  it('shuts a removed friend out at once, and keeps their times', async () => {
     await invite('ben@example.com')
     const ben = await signIn('ben@example.com', 'Ben')
     await save(ben, 'level:1', solutionOf(1), 3000)
-    const left = (await rpc('remove_friend', { p_token: admin, p_email: 'ben@example.com' })).body as Friend[]
+    const left = (await rpc('remove_friend', { p_email: 'ben@example.com' }, admin)).body as Friend[]
     expect(left.map((friend) => friend.email)).toEqual(['asha@example.com'])
     expect((await open(ben, 'level:1')).status).toBe(401)
-    expect((await login('ben@example.com')).status).toBe(403)
+    expect((await rpc('session', {}, ben)).body).toMatchObject({ invited: false, player: null })
     expect((await scores(admin)).top.map((score) => score.name)).toEqual(['Ben'])
   })
 
   it('shows the admin how far each friend has got', async () => {
     await invite('ben@example.com')
     await invite('cara@example.com')
-    const ben = tokenFrom(await login('ben@example.com', PHONE, { name: 'Ben', start: 'medium' }))
+    const ben = await signIn('ben@example.com')
+    await rpc('rename', { p_name: 'Ben', p_start: 'medium' }, ben)
     await save(ben, 'level:11', solutionOf(11))
     await save(ben, 'level:12', level(12).givens)
     await save(ben, DAILY, solveByLogic(puzzleFor({ kind: 'daily', date: TODAY }))!)
     await signIn('cara@example.com', 'Cara')
-    const seen = (await rpc('friends', { p_token: admin })).body as Friend[]
+    const seen = (await rpc('friends', {}, admin)).body as Friend[]
     expect(seen.slice(1)).toEqual([
       { email: 'ben@example.com', name: 'Ben', joined: true, admin: false, level: 12, solved: 2, lastPlayed: expect.any(String) },
       { email: 'cara@example.com', name: 'Cara', joined: true, admin: false, level: 1, solved: 0, lastPlayed: null },
@@ -238,43 +201,30 @@ describe('invites', () => {
     expect(Number.isNaN(Date.parse(seen[1].lastPlayed!))).toBe(false)
   })
 
-  it('gives the admin a password, and friends a phone number', async () => {
-    await db.exec(`UPDATE tango.settings SET admin_email = 'cara@example.com'`)
-    expect((await login('cara@example.com', 'short')).status).toBe(400)
-    expect((await login('cara@example.com', 'Blue-Kite-42!')).status).toBe(200)
-    const wrong = await login('cara@example.com', 'blue-kite-42!')
-    expect([wrong.status, wrong.body]).toEqual([401, { message: expect.stringContaining('password') }])
-    expect(JSON.stringify((await db.query('SELECT * FROM tango.players')).rows)).not.toContain('Blue-Kite')
-
-    await invite('ben@example.com', tokenFrom(await login('cara@example.com', 'Blue-Kite-42!')))
-    expect((await login('ben@example.com', 'Blue-Kite-42!')).status).toBe(400)
-    expect((await rpc('check_email', { p_email: 'ben@example.com' })).body).toMatchObject({ admin: false })
-  })
-
   it('can never lock the admin out', async () => {
-    await rpc('remove_friend', { p_token: admin, p_email: 'asha@example.com' })
-    expect((await rpc('friends', { p_token: admin })).status).toBe(200)
+    await rpc('remove_friend', { p_email: 'asha@example.com' }, admin)
+    expect((await rpc('friends', {}, admin)).status).toBe(200)
   })
 
   it('keeps the list to the admin', async () => {
     await invite('ben@example.com')
     const ben = await signIn('ben@example.com')
-    expect((await rpc('friends', { p_token: ben })).status).toBe(403)
+    expect((await rpc('friends', {}, ben)).status).toBe(403)
     expect((await invite('cara@example.com', ben)).status).toBe(403)
-    expect((await rpc('remove_friend', { p_token: ben, p_email: 'asha@example.com' })).status).toBe(403)
-    expect((await login('cara@example.com')).status).toBe(403)
+    expect((await rpc('remove_friend', { p_email: 'asha@example.com' }, ben)).status).toBe(403)
+    expect((await rpc('check_email', { p_email: 'cara@example.com' })).status).toBe(403)
     expect([await playerOf(admin), await playerOf(ben)]).toMatchObject([{ admin: true }, { admin: false }])
   })
 
   it('lets anyone in when nobody runs the list, which is only for a copy on your own computer', async () => {
     await db.exec('DELETE FROM tango.settings')
-    expect((await login('stranger@example.com')).status).toBe(200)
-    expect((await rpc('friends', { p_token: admin })).status).toBe(403)
+    expect(await playerOf(await verified('stranger@example.com'))).toMatchObject({ admin: false })
+    expect((await rpc('friends', {}, admin)).status).toBe(403)
   })
 })
 
 describe('progress', () => {
-  let asha: string
+  let asha: Claims
   beforeEach(async () => void (asha = await signIn('asha@example.com', 'Asha')))
 
   it('starts on level 1 and moves on only when the level is solved', async () => {
@@ -314,7 +264,7 @@ describe('progress', () => {
 
   it('starts a player who knows the game further on, with the earlier levels open and unsolved', async () => {
     const ben = await signIn('ben@example.com')
-    const setUp = (name: string, start: string) => rpc('rename', { p_token: ben, p_name: name, p_start: start })
+    const setUp = (name: string, start: string) => rpc('rename', { p_name: name, p_start: start }, ben)
     expect((await setUp('Ben', 'expert')).status).toBe(400)
     expect((await setUp('Ben', 'hard')).body).toEqual({ name: 'Ben' })
     expect(await overview(ben)).toMatchObject({ level: 31, skipped: Array.from({ length: 30 }, (_, i) => i + 1) })
@@ -344,10 +294,10 @@ describe('progress', () => {
   })
 
   it('refuses saves that are not a board, a time and a hint count', async () => {
-    const good = { p_token: asha, p_key: 'level:1', p_board: text(level(1).givens), p_elapsed_ms: 1000, p_hints: 0, p_solved: false }
-    expect((await rpc('save', good)).status).toBe(200)
+    const good = { p_key: 'level:1', p_board: text(level(1).givens), p_elapsed_ms: 1000, p_hints: 0, p_solved: false }
+    expect((await rpc('save', good, asha)).status).toBe(200)
     const bad = [{ p_board: '012' }, { p_board: '3'.repeat(36) }, { p_board: null }, { p_elapsed_ms: -1 }, { p_elapsed_ms: 2_000_000_001 }, { p_hints: -1 }, { p_hints: null }]
-    for (const change of bad) expect((await rpc('save', { ...good, ...change })).status, JSON.stringify(change)).toBe(400)
+    for (const change of bad) expect((await rpc('save', { ...good, ...change }, asha)).status, JSON.stringify(change)).toBe(400)
     expect((await open(asha, 'level:0')).status).toBe(404)
     expect((await open(asha, 'level:100000')).status).toBe(404)
     expect((await open(asha, 'puzzle')).status).toBe(404)
@@ -359,7 +309,7 @@ describe('progress', () => {
     expect((await open(asha, 'daily:2026-12-25')).status).toBe(403)
     expect((await open(asha, 'daily:2026-12-21')).status).toBe(403)
     expect((await open(asha, 'daily:2026-02-30')).status).toBe(400)
-    expect((await rpc('overview', { p_token: asha, p_today: '2026-12-26' })).status).toBe(403)
+    expect((await rpc('overview', { p_today: '2026-12-26' }, asha)).status).toBe(403)
   })
 
   it('counts solved daily puzzles towards the streak', async () => {
@@ -370,9 +320,9 @@ describe('progress', () => {
 })
 
 describe('playing again', () => {
-  let asha: string
+  let asha: Claims
   beforeEach(async () => void (asha = await signIn('asha@example.com', 'Asha')))
-  const replay = (key: string, board = level(1).givens) => rpc('replay', { p_token: asha, p_key: key, p_board: text(board) })
+  const replay = (key: string, board = level(1).givens) => rpc('replay', { p_key: key, p_board: text(board) }, asha)
 
   it('clears the board but keeps the best time and the next level', async () => {
     await save(asha, 'level:1', solutionOf(1), 5000, 1)
@@ -447,6 +397,6 @@ describe('scores', () => {
 it('answers only its own functions, like the real API', async () => {
   expect((await callRpc(db, 'tango_nope', {})).status).toBe(404)
   expect((await callRpc(db, 'pg_sleep', { p_seconds: 1 })).status).toBe(404)
-  expect((await callRpc(db, 'tango_session', { 'p_token); DROP TABLE tango.players; --': 1 })).status).toBe(404)
+  expect((await callRpc(db, 'tango_game', { 'p_key); DROP TABLE tango.players; --': 1 })).status).toBe(404)
   expect((await callRpc(db, 'tango_ping', {})).body).toBe(true)
 })

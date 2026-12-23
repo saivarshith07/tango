@@ -18,10 +18,12 @@ const contentSecurityPolicy = (backend: string): Plugin => ({
   ],
 })
 
+/** `npm run dev` starts a stand-in for Supabase here. */
+const backend = process.env.TANGO_BACKEND ?? 'http://localhost:8787'
+
 export default defineConfig(({ mode }) => ({
   // Relative, because online the site lives in a folder: https://<user>.github.io/tango/
   base: './',
   plugins: [react(), contentSecurityPolicy(loadEnv(mode, process.cwd()).VITE_SUPABASE_URL ?? '')],
-  // `npm run dev` starts a stand-in for Supabase on 8787.
-  server: { port: 5280, strictPort: true, proxy: { '/rest': process.env.TANGO_BACKEND ?? 'http://localhost:8787' } },
+  server: { port: 5280, strictPort: true, proxy: Object.fromEntries(['/rest', '/auth'].map((path) => [path, backend])) },
 }))

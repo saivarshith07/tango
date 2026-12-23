@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { puzzleFor } from '@tango/shared/catalog'
 import type { Hint } from '@tango/shared/hints'
 import { solveByLogic } from '@tango/shared/solver'
@@ -8,7 +8,6 @@ import { daysAgo, formatTime, hintsLabel, initialsOf, nameFromEmail } from './fo
 import { gameReducer, startState, type GameAction, type GameState } from './gameReducer.ts'
 import { isHome } from './route.ts'
 import { Saver } from './saver.ts'
-import { readToken, storeToken } from './session.ts'
 
 const puzzle = puzzleFor({ kind: 'level', level: 1 })
 const solution = solveByLogic(puzzle)!
@@ -129,49 +128,6 @@ it('starts a half-finished board again when its puzzle has changed, and keeps th
   expect(await open(mine)).toMatchObject({ board: mine, elapsedMs: 9000 })
   expect(await open(fromAnOlderPuzzle)).toMatchObject({ board: puzzle.givens, elapsedMs: 9000, hintsUsed: 1 })
   vi.unstubAllGlobals()
-})
-
-describe('login token', () => {
-  afterEach(() => void vi.unstubAllGlobals())
-
-  it('is kept in localStorage until sign out', () => {
-    const kept = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => kept.get(key) ?? null,
-      setItem: (key: string, value: string) => kept.set(key, value),
-      removeItem: (key: string) => kept.delete(key),
-    })
-    storeToken('abc')
-    expect([...kept.values()]).toEqual(['abc'])
-    expect(readToken()).toBe('abc')
-    storeToken(null)
-    expect(kept.size).toBe(0)
-    expect(readToken()).toBeNull()
-  })
-
-  it('is removed on sign out even when the server cannot be reached', async () => {
-    const kept = new Map([['tango.token', 'abc']])
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => kept.get(key) ?? null,
-      removeItem: (key: string) => kept.delete(key),
-    })
-    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('offline')))
-    await api.logout()
-    expect(kept.size).toBe(0)
-  })
-
-  it('still works for this visit when storage is blocked', () => {
-    const blocked = () => {
-      throw new Error('blocked')
-    }
-    vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked, removeItem: blocked })
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    storeToken('abc')
-    expect(readToken()).toBe('abc')
-    expect(warn).toHaveBeenCalledOnce()
-    storeToken(null)
-    expect(readToken()).toBeNull()
-  })
 })
 
 it('treats the levels page as home', () => {

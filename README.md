@@ -14,7 +14,8 @@ npm run dev
 Open http://localhost:5280. To play on a phone on the same Wi-Fi, use `npm run phone` instead and open the
 `Network` address it prints. `npm test` runs the tests, `npm run typecheck` checks types.
 
-On your own computer anyone can sign in with any email, and the data is kept in `data/local-db`.
+On your own computer anyone can sign in with any email. The sign-in code is shown in the terminal, where online it
+is emailed. The data is kept in `data/local-db`.
 
 ## How it fits together
 
@@ -39,12 +40,11 @@ One repo with npm workspaces. Run every command from the top folder.
 - **Levels** open one by one, but the first medium (11) and hard (31) levels are always open, so nobody has to start
   with the easy ones. New players say how well they know the game and start at level 1, 11 or 31. Skipped levels stay
   open and unsolved. The database refuses saves to a locked level.
-- **Signing in** starts with the email. A new player then sets up their account on one page: name, phone number and
-  how well they know the game. A returning player types only their phone number, which works as their password. The
-  admin sets a real password in its place. Ten tries are allowed every 15 minutes. Phone numbers, passwords and login
-  tokens are stored hashed. The browser keeps its token in `localStorage`, and it lasts 180 days.
-- **Invites.** Online, only the admin and the emails they add on the Friends page can sign in. Removing one signs them
-  out at once. No message is sent, so share the link yourself.
+- **Signing in** is Supabase's own: the person types their email and then the code sent to it. Nothing else is
+  asked, and Tango keeps no passwords. A new player then gives a name and says how well they know the game.
+- **Invites.** Online, only the admin and the emails they add on the Friends page can sign in. Someone who isn't on
+  the list is told so before any code is sent. Removing a friend shuts them out at once. No invitation is sent, so
+  share the link yourself. The Friends page also shows the admin how far each friend has got.
 - **Scores** rank each puzzle by best time. A hint adds 15 seconds. Players see each other's names, never emails.
 
 ## Put it online
@@ -57,6 +57,11 @@ The same way for every step: personal accounts, and nothing secret in this repo.
    tables are in a schema of their own, `tango`, which Supabase keeps off the internet.
 2. Make yourself the admin. Run this with your own email, in lower case. Don't save it in this repo.
    `insert into tango.settings (admin_email) values ('YOUR-ADDRESS');`
+3. In Authentication, open Hooks. Set the "Before User Created" hook to the Postgres function
+   `public.tango_check_signup`. It lets in people on Tango's list, and hands everyone else to `public.check_invite`
+   when another app on the project has one.
+4. In Authentication, keep Email sign-in on with "Confirm email" on. The emails need a sender of your own (custom
+   SMTP), and both templates, "Confirm sign up" and "Magic link or OTP", must show `{{ .Token }}` and no link.
 
 **2. GitHub**
 
@@ -70,9 +75,8 @@ After changing `tango.sql`, run the whole file in the SQL editor again. It only 
 
 ## Looking after it
 
-- **Sign in first.** The first person to sign in with the admin email sets its password.
-- **Someone forgot their number, or you your password:** clear it, and their next sign-in sets a new one.
-  `update tango.players set phone_hash = null where email = 'them@example.com';`
+- **Codes stop arriving:** check the email sender under Authentication in Supabase. Until it works, nobody new can
+  sign in; people already signed in can keep playing.
 - **The site stopped loading:** the Supabase project may be paused. Open it in the Supabase dashboard and resume it.
   Nothing is lost. A job in this repo calls the database twice a week to prevent that, but GitHub turns the job off
   after 60 days without a push.
@@ -80,10 +84,9 @@ After changing `tango.sql`, run the whole file in the SQL editor again. It only 
 
 ## Limits
 
-- Nobody checks that an email or phone number is really yours. Whoever signs in first with an invited email gets it, and
-  anyone who knows both can sign in as that friend. That's fine for a game among friends, not for anything private.
-- Typing an email on the sign-in page shows whether it is invited and whether it has an account, and a joined
-  player's name.
+- Typing an email on the sign-in page shows whether it is invited.
+- Every app on the Supabase project shares one sign-in service: the same sender, the same email wording and the same
+  sign-up check.
 - A result is as honest as the browser that sent it. The database checks that a solved board is a full grid that keeps
   the rules every puzzle shares, but only the website can check it against the puzzle's own signs and starting cells,
   and it measures the time. A determined player could fake both.

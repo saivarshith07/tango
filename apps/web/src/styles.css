@@ -36,6 +36,8 @@ button:disabled { cursor: default; opacity: 0.4; }
 .tagline { margin-top: 4px; font-size: 16px; }
 .actions { display: flex; flex-direction: column; gap: 12px; width: min(400px, 100%); margin-top: 40px; text-align: left; }
 .link { align-self: center; }
+.links { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 16px; }
+.actions .code { font-size: 24px; letter-spacing: 0.2em; text-align: center; font-variant-numeric: tabular-nums; }
 .actions input { height: 48px; padding: 0 16px; border: 0; border-radius: 8px; font: inherit; font-size: 16px; }
 .notice { display: grid; place-content: center; gap: 16px; padding: 16px; text-align: center; }
 

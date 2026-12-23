@@ -2,20 +2,24 @@ import type { PGlite } from '@electric-sql/pglite'
 
 export type Answer = { status: number; body: unknown }
 
+/** Who Supabase says is calling: what it puts in a signed-in person's token. */
+export type Claims = { sub: string; email: string; role: string; amr: { method: string }[] }
+
 /**
- * Calls one of the backend's functions the way Supabase's API does: arguments
- * by name, the result as JSON, and an HTTP status from the function's own errors.
+ * Calls one of the backend's functions the way Supabase's API does: arguments by name, the caller's
+ * claims where the database can read them, the result as JSON, and an HTTP status from the function's own errors.
  */
-export async function callRpc(db: PGlite, name: string, args: Record<string, unknown>): Promise<Answer> {
+export async function callRpc(db: PGlite, name: string, args: Record<string, unknown>, claims: Claims | null = null): Promise<Answer> {
   const names = Object.keys(args)
   if (!/^tango_[a-z_]+$/.test(name) || !names.every((arg) => /^p_[a-z_]+$/.test(arg))) return notFound
+  // Supabase only lets its own sign-in service call this one.
+  if (name === 'tango_check_signup') return notFound
   const call = `SELECT public.${name}(${names.map((arg, i) => `${arg} => $${i + 1}`).join(', ')}) AS result`
   try {
     return await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [claims ? JSON.stringify(claims) : ''])
       const [{ result }] = (await tx.query<{ result: unknown }>(call, Object.values(args))).rows
-      // A function can refuse without failing, so that what it already saved is kept.
-      const [{ status }] = (await tx.query<{ status: string | null }>(`SELECT current_setting('response.status', true) AS status`)).rows
-      return { status: Number(status) || 200, body: result }
+      return { status: 200, body: result }
     })
   } catch (error) {
     const { code, message } = error as { code?: string; message: string }

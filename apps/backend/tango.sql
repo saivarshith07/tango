@@ -1,37 +1,42 @@
 -- Tango's whole backend: tables, and the functions the website calls.
 -- Run it in the Supabase SQL editor. It is safe to run again: it only adds or replaces.
 --
+-- Signing in is Supabase's own: a code sent to the person's email, the same as any other app on this project.
+-- These functions trust the email Supabase verified, and decide for themselves who is invited to Tango.
+--
 -- The tables are in a schema of their own, which Supabase keeps off the internet.
 -- The website can only call the public.tango_* functions at the bottom.
 
 create schema if not exists tango;
-create schema if not exists extensions;
-create extension if not exists pgcrypto with schema extensions;
+
+-- Every function is made again below, so one that is no longer wanted can't linger where the website could call it.
+do $$
+declare
+  fn regprocedure;
+begin
+  for fn in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'tango' or (n.nspname = 'public' and p.proname like 'tango\_%')
+  loop
+    execute format('drop function %s', fn);
+  end loop;
+end $$;
 
 create table if not exists tango.players (
   id          integer generated always as identity primary key,
   email       text not null unique,
   name        text,
-  phone_hash  text,
   start_level integer,
   created_at  timestamptz not null default now()
 );
 
+-- From when Tango signed people in itself, with a phone number or password.
+alter table tango.players drop column if exists phone_hash;
+drop table if exists tango.sessions;
+drop table if exists tango.login_tries;
+
 create table if not exists tango.invites (
   email      text primary key,
   created_at timestamptz not null default now()
-);
-
-create table if not exists tango.sessions (
-  token_hash text primary key,
-  player_id  integer not null references tango.players (id) on delete cascade,
-  expires_at bigint not null
-);
-
-create table if not exists tango.login_tries (
-  email      text primary key,
-  tries      integer not null,
-  started_at bigint not null
 );
 
 create table if not exists tango.games (
@@ -57,8 +62,6 @@ create table if not exists tango.settings (
 
 alter table tango.players enable row level security;
 alter table tango.invites enable row level security;
-alter table tango.sessions enable row level security;
-alter table tango.login_tries enable row level security;
 alter table tango.games enable row level security;
 alter table tango.settings enable row level security;
 
@@ -73,14 +76,6 @@ begin
   raise exception using errcode = 'PT' || status, message = reason;
 end $$;
 
--- Refuses without undoing what the request already saved, such as the count of sign-in tries.
-create or replace function tango.refuse(status integer, reason text) returns jsonb
-language plpgsql set search_path = '' as $$
-begin
-  perform set_config('response.status', status::text, true);
-  return jsonb_build_object('message', reason);
-end $$;
-
 -- The time in milliseconds. Tests set tango.test_now to move the clock.
 create or replace function tango.now_ms() returns bigint
 language sql set search_path = '' as $$
@@ -88,27 +83,10 @@ language sql set search_path = '' as $$
                   (extract(epoch from clock_timestamp()) * 1000)::bigint)
 $$;
 
-create or replace function tango.hash_cost() returns integer
-language sql set search_path = '' as $$
-  select coalesce(nullif(current_setting('tango.hash_cost', true), '')::integer, 10)
-$$;
-
-create or replace function tango.token_hash(p_token text) returns text
-language sql immutable set search_path = '' as $$
-  select encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex')
-$$;
-
 create or replace function tango.norm_email(p_input text) returns text
 language sql immutable set search_path = '' as $$
   select case when length(e) <= 254 and e ~ '^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$' then e end
   from (select lower(btrim(coalesce(p_input, ''), E' \t\n\r')) as e) x
-$$;
-
--- Keeps the last 10 digits, so +91 98765 43210, 098765 43210 and 9876543210 are the same number.
-create or replace function tango.norm_phone(p_input text) returns text
-language sql immutable set search_path = '' as $$
-  select case when p_input ~ '^[\d\s()+.-]+$' and length(d) between 7 and 15 then right(d, 10) end
-  from (select regexp_replace(regexp_replace(coalesce(p_input, ''), '\D', '', 'g'), '^0+', '') as d) x
 $$;
 
 create or replace function tango.tidy_name(p_input text) returns text
@@ -138,57 +116,50 @@ language sql stable set search_path = '' as $$
   select exists (select 1 from tango.settings s where s.admin_email = p_email)
 $$;
 
--- Read on every request, so removing someone takes effect at once.
-create or replace function tango.is_invited(p_email text) returns boolean
+-- On the guest list: the admin, or an email the admin added.
+create or replace function tango.is_listed(p_email text) returns boolean
 language sql stable set search_path = '' as $$
-  select not exists (select 1 from tango.settings)
-      or tango.is_admin(p_email)
-      or exists (select 1 from tango.invites i where i.email = p_email)
+  select tango.is_admin(p_email) or exists (select 1 from tango.invites i where i.email = p_email)
 $$;
 
-create or replace function tango.invited_email(p_input text) returns text
-language plpgsql set search_path = '' as $$
-declare
-  email text := tango.norm_email(p_input);
-begin
-  if email is null then
-    perform tango.fail(400, 'That doesn''t look like an email address.');
-  end if;
-  if not tango.is_invited(email) then
-    perform tango.fail(403, 'This email isn''t invited. Ask the person who runs Tango to add it.');
-  end if;
-  return email;
-end $$;
+-- Read on every request, so removing someone takes effect at once. With nobody running the list, which is
+-- only so on a copy on your own computer, everyone is let in.
+create or replace function tango.is_invited(p_email text) returns boolean
+language sql stable set search_path = '' as $$
+  select tango.is_listed(p_email) or not exists (select 1 from tango.settings)
+$$;
 
--- The signed-in player, or a row of nulls.
-create or replace function tango.find_player(p_token text) returns tango.players
+-- The caller's email, as Supabase verified it with a code. Null when they aren't signed in. A password
+-- proves nothing, because anyone can put one on an address they don't own, so it opens nothing.
+create or replace function tango.my_email() returns text
+language sql stable set search_path = '' as $$
+  select lower(u.email) from auth.users u
+  where u.id = auth.uid()
+    and not coalesce(auth.jwt() -> 'amr', '[]'::jsonb) @> '[{"method": "password"}]'::jsonb
+$$;
+
+-- The player who is calling. Their row is made the first time they turn up.
+create or replace function tango.player_of() returns tango.players
 language plpgsql set search_path = '' as $$
 declare
+  v_email text := tango.my_email();
   me tango.players;
 begin
-  select p.* into me from tango.sessions s join tango.players p on p.id = s.player_id
-  where s.token_hash = tango.token_hash(p_token) and s.expires_at > tango.now_ms();
-  if me.id is not null and not tango.is_invited(me.email) then
-    me := null;
-  end if;
-  return me;
-end $$;
-
-create or replace function tango.player_of(p_token text) returns tango.players
-language plpgsql set search_path = '' as $$
-declare
-  me tango.players := tango.find_player(p_token);
-begin
-  if me.id is null then
+  if v_email is null then
     perform tango.fail(401, 'Sign in to play.');
   end if;
+  if not tango.is_invited(v_email) then
+    perform tango.fail(401, 'This email isn''t invited. Ask the person who runs Tango to add it.');
+  end if;
+  insert into tango.players (email) values (v_email) on conflict do nothing;
+  select p.* into me from tango.players p where p.email = v_email;
   return me;
 end $$;
 
-create or replace function tango.admin_of(p_token text) returns tango.players
+create or replace function tango.admin_of() returns tango.players
 language plpgsql set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
 begin
   if not tango.is_admin(me.email) then
     perform tango.fail(403, 'Only the person who runs Tango can do that.');
@@ -284,107 +255,56 @@ language sql security definer set search_path = '' as $$
   select count(*) >= 0 from tango.settings
 $$;
 
-create or replace function public.tango_session(p_token text) returns jsonb
+-- Who the caller is to Tango. `invited` is false for someone signed in with an email that isn't on the list.
+create or replace function public.tango_session() returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.find_player(p_token);
+  v_email text := tango.my_email();
+  me tango.players;
 begin
-  if me.id is null then
-    return jsonb_build_object('player', null);
+  if v_email is null or not tango.is_invited(v_email) then
+    return jsonb_build_object('email', v_email, 'invited', false, 'player', null);
   end if;
-  return jsonb_build_object('player',
+  me := tango.player_of();
+  return jsonb_build_object('email', v_email, 'invited', true, 'player',
     jsonb_build_object('email', me.email, 'name', me.name, 'admin', tango.is_admin(me.email)));
 end $$;
 
--- The first step of signing in: says whether this email has an account yet.
+-- Asked before a code is sent, so someone who isn't invited is told at once and gets no email.
 create or replace function public.tango_check_email(p_email text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_email text := tango.invited_email(p_email);
-  player tango.players;
+  v_email text := tango.norm_email(p_email);
 begin
-  select p.* into player from tango.players p where p.email = v_email;
-  return jsonb_build_object('known', player.phone_hash is not null, 'name', player.name, 'admin', tango.is_admin(v_email));
+  if v_email is null then
+    perform tango.fail(400, 'That doesn''t look like an email address.');
+  end if;
+  if not tango.is_invited(v_email) then
+    perform tango.fail(403, 'This email isn''t invited. Ask the person who runs Tango to add it.');
+  end if;
+  return jsonb_build_object('invited', true);
 end $$;
 
--- A first sign-in creates the player, with the name and starting difficulty when the page sent them.
--- Friends give a phone number, which works as their password. The admin gives a real password.
-create or replace function public.tango_sign_in(p_email text, p_secret text, p_name text default null, p_start text default null)
-returns jsonb language plpgsql security definer set search_path = '' as $$
-declare
-  v_email text := tango.invited_email(p_email);
-  admin boolean := tango.is_admin(v_email);
-  secret text;
-  tries_so_far integer;
-  known_hash text;
-  v_player_id integer;
-  new_name text;
-  new_start integer;
-  token text;
-begin
-  if admin then
-    if char_length(coalesce(p_secret, '')) not between 8 and 72 then
-      perform tango.fail(400, 'Use a password of at least 8 characters.');
-    end if;
-    secret := p_secret;
-  else
-    secret := tango.norm_phone(p_secret);
-    if secret is null then
-      perform tango.fail(400, 'That doesn''t look like a phone number.');
-    end if;
-  end if;
-
-  delete from tango.login_tries t where t.started_at <= tango.now_ms() - 900000;
-  insert into tango.login_tries as t (email, tries, started_at) values (v_email, 1, tango.now_ms())
-  on conflict on constraint login_tries_pkey do update set tries = t.tries + 1
-  returning t.tries into tries_so_far;
-  if tries_so_far > 10 then
-    return tango.refuse(429, 'Too many tries for that email. Wait 15 minutes.');
-  end if;
-
-  select p.id, p.phone_hash into v_player_id, known_hash from tango.players p where p.email = v_email;
-  if known_hash is not null then
-    if extensions.crypt(secret, known_hash) <> known_hash then
-      return tango.refuse(401, case when admin then 'That password isn''t right.'
-                                    else 'That phone number doesn''t match this email.' end);
-    end if;
-  else
-    if coalesce(p_name, '') <> '' or coalesce(p_start, '') <> '' then
-      new_name := tango.tidy_name(p_name);
-      new_start := tango.start_level_of(p_start);
-    end if;
-    -- Also lets someone whose number was cleared set a new one, unless another sign-in set it a moment ago.
-    insert into tango.players as p (email, phone_hash, name, start_level)
-    values (v_email, extensions.crypt(secret, extensions.gen_salt('bf', tango.hash_cost())), new_name, new_start)
-    on conflict on constraint players_email_key do update
-      set phone_hash = excluded.phone_hash, name = coalesce(excluded.name, p.name),
-          start_level = coalesce(p.start_level, excluded.start_level)
-      where p.phone_hash is null
-    returning p.id into v_player_id;
-    if v_player_id is null then
-      return tango.refuse(401, 'That phone number doesn''t match this email.');
-    end if;
-  end if;
-
-  token := encode(extensions.gen_random_bytes(32), 'hex');
-  delete from tango.sessions s where s.expires_at < tango.now_ms();
-  insert into tango.sessions (token_hash, player_id, expires_at)
-  values (tango.token_hash(token), v_player_id, tango.now_ms() + 15552000000); -- 180 days
-  return jsonb_build_object('token', token);
-end $$;
-
-create or replace function public.tango_sign_out(p_token text) returns jsonb
+-- Supabase calls this before it creates a user, for every app on the project. Someone on Tango's list may
+-- sign up by emailed code; anyone else is left to the other app's own check.
+create or replace function public.tango_check_signup(event jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 begin
-  delete from tango.sessions s where s.token_hash = tango.token_hash(p_token);
-  return jsonb_build_object('ok', true);
+  if event -> 'user' -> 'app_metadata' ->> 'provider' = 'email'
+     and tango.is_listed(lower(btrim(event -> 'user' ->> 'email'))) then
+    return '{}'::jsonb;
+  end if;
+  if to_regprocedure('public.check_invite(jsonb)') is not null then
+    return public.check_invite(event);
+  end if;
+  return jsonb_build_object('error', jsonb_build_object('http_code', 403, 'message', 'not_invited'));
 end $$;
 
 -- `p_start` is asked once, so a later answer changes nothing.
-create or replace function public.tango_rename(p_token text, p_name text, p_start text default null) returns jsonb
+create or replace function public.tango_rename(p_name text, p_start text default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
   tidy text := tango.tidy_name(p_name);
   chosen integer := tango.start_level_of(p_start);
 begin
@@ -393,10 +313,10 @@ begin
 end $$;
 
 -- The facts the home page is worked out from: every puzzle the player has solved, and today's game.
-create or replace function public.tango_overview(p_token text, p_today text) returns jsonb
+create or replace function public.tango_overview(p_today text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
   daily tango.games;
 begin
   perform tango.require_today(p_today);
@@ -408,10 +328,10 @@ begin
 end $$;
 
 -- The saved game, or null when the player hasn't started this puzzle.
-create or replace function public.tango_game(p_token text, p_key text) returns jsonb
+create or replace function public.tango_game(p_key text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
   game tango.games;
 begin
   perform tango.require_playable(me, p_key);
@@ -420,11 +340,11 @@ begin
 end $$;
 
 -- A solved game only changes through tango_replay, even when two saves arrive at the same moment.
-create or replace function public.tango_save(p_token text, p_key text, p_board text, p_elapsed_ms integer,
+create or replace function public.tango_save(p_key text, p_board text, p_elapsed_ms integer,
   p_hints integer, p_solved boolean) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
   before tango.games;
   saved tango.games;
   elapsed integer;
@@ -463,10 +383,10 @@ begin
 end $$;
 
 -- Starts a solved level again and keeps the best time. `p_board` is the puzzle as it starts.
-create or replace function public.tango_replay(p_token text, p_key text, p_board text) returns jsonb
+create or replace function public.tango_replay(p_key text, p_board text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
   game tango.games;
 begin
   perform tango.require_playable(me, p_key);
@@ -486,10 +406,10 @@ begin
 end $$;
 
 -- Everyone's best run at one puzzle, fastest first. Names only, never emails.
-create or replace function public.tango_scores(p_token text, p_key text) returns jsonb
+create or replace function public.tango_scores(p_key text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  me tango.players := tango.player_of(p_token);
+  me tango.players := tango.player_of();
   result jsonb;
 begin
   perform tango.require_playable(me, p_key);
@@ -507,19 +427,19 @@ begin
   return result;
 end $$;
 
-create or replace function public.tango_friends(p_token text) returns jsonb
+create or replace function public.tango_friends() returns jsonb
 language plpgsql security definer set search_path = '' as $$
 begin
-  perform tango.admin_of(p_token);
+  perform tango.admin_of();
   return tango.friends_json();
 end $$;
 
-create or replace function public.tango_invite(p_token text, p_email text) returns jsonb
+create or replace function public.tango_invite(p_email text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_email text := tango.norm_email(p_email);
 begin
-  perform tango.admin_of(p_token);
+  perform tango.admin_of();
   if v_email is null then
     perform tango.fail(400, 'That doesn''t look like an email address.');
   end if;
@@ -528,24 +448,29 @@ begin
 end $$;
 
 -- Signs them out at once. Their times stay on the leaderboards.
-create or replace function public.tango_remove_friend(p_token text, p_email text) returns jsonb
+create or replace function public.tango_remove_friend(p_email text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 begin
-  perform tango.admin_of(p_token);
+  perform tango.admin_of();
   delete from tango.invites i where i.email = tango.norm_email(p_email);
   return tango.friends_json();
 end $$;
 
--- Only the website's functions may be called from outside, and only through Supabase's API roles.
+-- Only the website's functions may be called from outside, and only through Supabase's API roles. The sign-up
+-- check is for Supabase's own sign-in service alone.
 do $$
 declare
   fn regprocedure;
+  has_api_roles boolean := exists (select 1 from pg_roles where rolname = 'anon');
 begin
   for fn in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname like 'tango\_%'
   loop
     execute format('revoke all on function %s from public', fn);
-    if exists (select 1 from pg_roles where rolname = 'anon') then
+    if has_api_roles and fn = 'public.tango_check_signup(jsonb)'::regprocedure then
+      execute format('revoke all on function %s from anon, authenticated', fn);
+      execute format('grant execute on function %s to supabase_auth_admin', fn);
+    elsif has_api_roles then
       execute format('grant execute on function %s to anon, authenticated', fn);
     end if;
   end loop;
