@@ -7,6 +7,7 @@ import type { SaveStatus } from '../lib/saver.ts'
 import { useAction } from '../lib/useAction.ts'
 import { useLoad } from '../lib/useLoad.ts'
 import { Leaderboard } from './Leaderboard.tsx'
+import { ICON_URL } from './Icons.tsx'
 
 type Props = {
   gameKey: string
@@ -20,7 +21,7 @@ export function Results({ gameKey, elapsedMs, hintsUsed, saveStatus, onReplay }:
   const ref = parseKey(gameKey)
   return (
     <main className="slate start">
-      <img src="/icon.svg" alt="" width="96" height="96" />
+      <img src={ICON_URL} alt="" width="96" height="96" />
       <h1>{hintsUsed ? 'Solved!' : 'Solved, no hints!'}</h1>
       <p className="tagline">
         {ref?.kind === 'level' ? `Level ${ref.level}` : 'Daily puzzle'} in {formatTime(elapsedMs)}

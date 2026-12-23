@@ -1,12 +1,18 @@
+import { parseKey, puzzleFor } from '@tango/shared/catalog'
 import type { Difficulty } from '@tango/shared/generator'
+import { overviewOf, type PlayerProgress } from '@tango/shared/progress'
+import { isSolved } from '@tango/shared/rules'
 import type { Board, Friend, Game, Overview, Player, Puzzle, Scores } from '@tango/shared/types'
 import { readToken, storeToken } from './session.ts'
 
 export type OpenGame = { puzzle: Puzzle; game: Game }
-export type FoundEmail = { known: boolean; name: string | null; admin: boolean }
 export type Snapshot = { board: Board; elapsedMs: number; hintsUsed: number }
+export type FoundEmail = { known: boolean; name: string | null; admin: boolean }
 
-/** `status` is 0 when the server could not be reached. */
+/** The backend keeps a board as 36 digits. */
+type StoredGame = Omit<Game, 'board'> & { board: string }
+
+/** `status` is 0 when the backend could not be reached. */
 export class ApiError extends Error {
   readonly status: number
   constructor(status: number, message: string) {
@@ -15,47 +21,77 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = readToken()
-  const headers = { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }
+/** Online these point at Supabase. Left empty, calls go to the stand-in that `npm run dev` starts. */
+const BACKEND: string = import.meta.env?.VITE_SUPABASE_URL ?? ''
+const KEY: string = import.meta.env?.VITE_SUPABASE_KEY ?? ''
+
+/** Calls one of the backend's `tango_` functions. `withToken` adds the login token as `p_token`. */
+async function call<T>(name: string, args: Record<string, unknown> = {}, { withToken = true, keepalive = false } = {}): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`/api${path}`, { headers, ...init })
+    response = await fetch(`${BACKEND}/rest/v1/rpc/tango_${name}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(KEY && { apikey: KEY }) },
+      body: JSON.stringify(withToken ? { p_token: readToken(), ...args } : args),
+      keepalive,
+    })
   } catch {
     throw new ApiError(0, "Can't reach the server. Check your connection.")
   }
-  const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null
-  if (!response.ok || body === null) {
-    throw new ApiError(response.status, body?.error ?? 'The server had a problem. Try again.')
-  }
-  return body
+  const body = (await response.json().catch(() => undefined)) as (T & { code?: string; message?: string }) | undefined
+  if (response.ok && body !== undefined) return body
+  // Only messages the backend wrote for players are shown; anything else is the database talking.
+  const written = body?.code === undefined || body.code.startsWith('PT')
+  throw new ApiError(response.status, (written && body?.message) || 'The server had a problem. Try again.')
 }
 
+const puzzleOf = (key: string): Puzzle => {
+  const ref = parseKey(key)
+  if (!ref) throw new ApiError(404, 'There is no such puzzle.')
+  return puzzleFor(ref)
+}
+
+const toGame = (stored: StoredGame): Game => ({ ...stored, board: [...stored.board].map(Number) as Board })
+
 export const api = {
-  session: () => request<{ player: Player | null }>('/session'),
+  session: async (): Promise<{ player: Player | null }> => (readToken() ? call('session') : { player: null }),
   /** Whether an invited email has an account yet. */
-  checkEmail: (email: string) => request<FoundEmail>('/login/check', { method: 'POST', body: JSON.stringify({ email }) }),
-  /** `setup` comes with a new player's first sign-in. For the admin, `phone` carries their password. */
-  login: async (email: string, phone: string, setup?: { name: string; start: Difficulty }) => {
-    const body = JSON.stringify({ email, phone, ...setup })
-    storeToken((await request<{ token: string }>('/login', { method: 'POST', body })).token)
+  checkEmail: (email: string) => call<FoundEmail>('check_email', { p_email: email }, { withToken: false }),
+  /** `secret` is a friend's phone number or the admin's password. `setup` comes with a new player's first sign-in. */
+  login: async (email: string, secret: string, setup?: { name: string; start: Difficulty }) => {
+    const args = { p_email: email, p_secret: secret, p_name: setup?.name, p_start: setup?.start }
+    storeToken((await call<{ token: string }>('sign_in', args, { withToken: false })).token)
   },
-  /** Always signs this browser out. If the server can't be told, its copy of the login just runs out. */
+  /** Always signs this browser out. If the backend can't be told, its copy of the login just runs out. */
   logout: async () => {
-    await request('/logout', { method: 'POST' }).catch(() => {})
+    await call('sign_out').catch(() => {})
     storeToken(null)
   },
   /** `start` is only sent on the first visit. */
-  rename: (name: string, start?: Difficulty) => request('/me', { method: 'PUT', body: JSON.stringify({ name, start }) }),
-  friends: () => request<Friend[]>('/friends'),
-  invite: (email: string) => request<Friend[]>('/friends', { method: 'POST', body: JSON.stringify({ email }) }),
-  removeFriend: (email: string) => request<Friend[]>('/friends/remove', { method: 'POST', body: JSON.stringify({ email }) }),
-  overview: () => request<Overview>(`/overview?today=${localToday()}`),
-  open: (key: string) => request<OpenGame>(`/games/${key}`),
-  replay: (key: string) => request<OpenGame>(`/games/${key}/replay`, { method: 'POST' }),
-  scores: (key: string) => request<Scores>(`/games/${key}/scores`),
-  save: (key: string, snapshot: Snapshot) =>
-    request<Game>(`/games/${key}`, { method: 'PUT', body: JSON.stringify(snapshot), keepalive: true }),
+  rename: (name: string, start?: Difficulty) => call('rename', { p_name: name, p_start: start }),
+  friends: () => call<Friend[]>('friends'),
+  invite: (email: string) => call<Friend[]>('invite', { p_email: email }),
+  removeFriend: (email: string) => call<Friend[]>('remove_friend', { p_email: email }),
+  overview: async (): Promise<Overview> => {
+    const today = localToday()
+    return overviewOf(await call<PlayerProgress>('overview', { p_today: today }), today)
+  },
+  /** The puzzle is built here from its key; the backend only keeps the player's progress on it. */
+  open: async (key: string): Promise<OpenGame> => {
+    const puzzle = puzzleOf(key)
+    const stored = await call<StoredGame | null>('game', { p_key: key })
+    const fresh: Game = { key, board: puzzle.givens, elapsedMs: 0, hintsUsed: 0, status: 'playing', best: null }
+    return { puzzle, game: stored ? toGame(stored) : fresh }
+  },
+  replay: async (key: string): Promise<OpenGame> => {
+    const puzzle = puzzleOf(key)
+    return { puzzle, game: toGame(await call<StoredGame>('replay', { p_key: key, p_board: puzzle.givens.join('') })) }
+  },
+  scores: (key: string) => call<Scores>('scores', { p_key: key }),
+  save: async (key: string, { board, elapsedMs, hintsUsed }: Snapshot): Promise<Game> => {
+    const args = { p_key: key, p_board: board.join(''), p_elapsed_ms: elapsedMs, p_hints: hintsUsed, p_solved: isSolved(puzzleOf(key), board) }
+    return toGame(await call<StoredGame>('save', args, { keepalive: true }))
+  },
 }
 
 /** The player's own calendar day, not UTC. */

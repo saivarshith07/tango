@@ -1,0 +1,23 @@
+name: Keep the database awake
+
+# Supabase pauses free projects after about a week of low activity. GitHub
+# turns this job off after 60 days without repo activity; see README.md.
+on:
+  schedule:
+    - cron: '41 5 * * 2,5'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    if: vars.SUPABASE_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: >-
+          curl --fail --silent --show-error --retry 3 --max-time 30
+          -X POST "$SUPABASE_URL/rest/v1/rpc/tango_ping"
+          -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ vars.SUPABASE_KEY }}

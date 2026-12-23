@@ -3,6 +3,7 @@ import type { Difficulty } from '@tango/shared/generator'
 import { api } from '../lib/api.ts'
 import { useAction } from '../lib/useAction.ts'
 import { SkillChoice } from './SkillChoice.tsx'
+import { ICON_URL } from './Icons.tsx'
 
 type Props = { current?: string; onSaved: () => void; /** On the first visit only. */ askSkill?: boolean }
 
@@ -21,7 +22,7 @@ export function NameScreen({ current = '', onSaved, askSkill = false }: Props) {
 
   return (
     <main className="slate start">
-      <img src="/icon.svg" alt="" width="128" height="128" />
+      <img src={ICON_URL} alt="" width="128" height="128" />
       <h1>What's your name?</h1>
       <p className="tagline">Other players see it next to your times.</p>
       <form className="actions" onSubmit={submit}>

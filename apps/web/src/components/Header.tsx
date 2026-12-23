@@ -1,4 +1,4 @@
-import { BackIcon, HelpIcon } from './Icons.tsx'
+import { BackIcon, HelpIcon, ICON_URL } from './Icons.tsx'
 
 export function Header({ onBack, onHelp }: { onBack: (() => void) | null; onHelp: () => void }) {
   return (
@@ -10,7 +10,7 @@ export function Header({ onBack, onHelp }: { onBack: (() => void) | null; onHelp
           </button>
         )}
         <span className="brand">
-          <img src="/icon.svg" alt="" width="18" height="18" />
+          <img src={ICON_URL} alt="" width="18" height="18" />
           Tango
         </span>
         <button className="icon-button push-right" onClick={onHelp} aria-label="How to play">

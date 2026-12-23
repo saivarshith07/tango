@@ -1,5 +1,8 @@
 import { MOON, type Mark } from '@tango/shared/types'
 
+/** The site is served from a folder online, so its files are found from the page, not from "/". */
+export const ICON_URL = `${import.meta.env.BASE_URL}icon.svg`
+
 export function MarkIcon({ mark, className = 'mark' }: { mark: Mark; className?: string }) {
   return mark === MOON ? (
     <svg className={className} viewBox="0 0 24 24" role="img" aria-label="moon">

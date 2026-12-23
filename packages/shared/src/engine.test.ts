@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DIFFICULTIES, dailyNumber, difficultyOf, levelAfter, nextLevelAt, parseKey, puzzleFor } from './catalog.ts'
 import { generatePuzzle } from './generator.ts'
+import { overviewOf, streaks } from './progress.ts'
 import { getHint } from './hints.ts'
 import { findViolations, isSolved } from './rules.ts'
 import { BASIC_TECHNIQUES, solveByLogic } from './solver.ts'
@@ -127,5 +128,26 @@ describe('catalog', () => {
     const start = performance.now()
     for (let level = 31; level <= 60; level++) puzzleFor({ kind: 'level', level })
     expect((performance.now() - start) / 30).toBeLessThan(250)
+  })
+})
+
+describe('progress', () => {
+  const today = '2027-01-10'
+
+  it('works out the level, the skipped levels and today from what is solved', () => {
+    const none = overviewOf({ solved: [], startLevel: 1, daily: null }, today)
+    expect(none).toMatchObject({ level: 1, skipped: [], daily: { key: 'daily:2027-01-10', number: 19, status: 'new', elapsedMs: 0 } })
+    const some = overviewOf({ solved: ['level:1', 'level:3', 'daily:2027-01-10'], startLevel: 1, daily: { status: 'solved', elapsedMs: 7000 } }, today)
+    expect(some).toMatchObject({ level: 4, skipped: [2], daily: { status: 'solved', elapsedMs: 7000 }, streak: { current: 1 } })
+    expect(overviewOf({ solved: ['level:2'], startLevel: 11, daily: null }, today)).toMatchObject({ level: 11, skipped: [1, 3, 4, 5, 6, 7, 8, 9, 10] })
+    expect(overviewOf({ solved: ['level:99999'], startLevel: 1, daily: null }, today).level).toBe(99_999)
+  })
+
+  it('counts a streak back from today or yesterday, and remembers the best', () => {
+    expect(streaks([], 10)).toEqual({ current: 0, best: 0 })
+    expect(streaks([8, 9, 10], 10)).toEqual({ current: 3, best: 3 })
+    expect(streaks([8, 9], 10)).toEqual({ current: 2, best: 2 })
+    expect(streaks([7, 8], 10)).toEqual({ current: 0, best: 2 })
+    expect(streaks([1, 2, 3, 9, 10], 10)).toEqual({ current: 2, best: 3 })
   })
 })

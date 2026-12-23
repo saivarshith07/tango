@@ -4,6 +4,7 @@ import { api, type FoundEmail } from '../lib/api.ts'
 import { nameFromEmail } from '../lib/format.ts'
 import { useAction } from '../lib/useAction.ts'
 import { SkillChoice } from './SkillChoice.tsx'
+import { ICON_URL } from './Icons.tsx'
 
 type Found = FoundEmail & { email: string }
 type StepProps = { found: Found; onBack: () => void; onSignedIn: () => void }
@@ -104,7 +105,7 @@ function SecretField({ admin, returning = false, value, onChange }: SecretProps)
 
 const Gate = ({ title, note, children }: { title: string; note: string; children: ReactNode }) => (
   <main className="slate start">
-    <img src="/icon.svg" alt="" width="96" height="96" />
+    <img src={ICON_URL} alt="" width="96" height="96" />
     <h1>{title}</h1>
     <p className="tagline">{note}</p>
     {children}
