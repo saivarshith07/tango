@@ -29,6 +29,8 @@ One repo with npm workspaces. Run every command from the top folder.
   including half-finished ones.
 - **Progress** is one row per player and puzzle in SQLite: board, time, hints, and the best run. A player's level is
   their highest solved level plus one, and the streak comes from solved daily puzzles, so neither can drift out of step.
+- **Levels** open one by one, but the first medium (11) and hard (31) levels are always open, so nobody has to start
+  with the easy ones. Skipped levels stay open.
 - **Signing in** takes an email and a phone number (`accounts.ts`). The first sign-in for an email sets its number, and
   after that it has to match. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed.
   The browser keeps the login token in `localStorage`, and it lasts 180 days.

@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { parseKey } from '@tango/shared/catalog'
+import { levelAfter, parseKey } from '@tango/shared/catalog'
 import { api } from '../lib/api.ts'
 import { formatTime, hintsLabel } from '../lib/format.ts'
 import { goTo } from '../lib/route.ts'
@@ -54,20 +54,22 @@ function Standings({ gameKey, onReplay }: { gameKey: string; onReplay: (() => Pr
     )
   }
 
-  const [scores, { level, streak }] = standings.data
+  const [scores, overview] = standings.data
+  const played = parseKey(gameKey)
+  const next = played?.kind === 'level' ? levelAfter(played.level, overview) : overview.level
   return (
     <>
       <section className="standings">
         <h2>Personal</h2>
         <dl className="stats">
           <Stat label="Personal best" value={scores.you ? formatTime(scores.you.ms) : '–'} />
-          <Stat label="Day streak" value={String(streak.current)} />
+          <Stat label="Day streak" value={String(overview.streak.current)} />
         </dl>
       </section>
       <Leaderboard {...scores} />
       <div className="actions">
-        <button className="pill light" onClick={() => goTo(`/levels/${level}`)}>
-          Play level {level}
+        <button className="pill light" onClick={() => goTo(`/levels/${next}`)}>
+          Play level {next.toLocaleString()}
         </button>
         {onReplay && (
           <button className="pill outline-light" disabled={busy} onClick={() => run(onReplay)}>

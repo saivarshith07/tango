@@ -1,5 +1,5 @@
 import { generatePuzzle, type Difficulty } from './generator.ts'
-import type { Puzzle } from './types.ts'
+import type { Overview, Puzzle } from './types.ts'
 
 /** Daily puzzle No. 1. */
 const FIRST_DAY = '2026-12-23'
@@ -7,6 +7,10 @@ const DAY_MS = 86_400_000
 
 /** The highest level `parseKey` accepts. */
 export const LAST_LEVEL = 99_999
+
+/** Where each difficulty begins. These levels are always open, so nobody has to start with the easy ones. */
+export const FIRST_LEVEL: Record<Difficulty, number> = { easy: 1, medium: 11, hard: 31 }
+export const DIFFICULTIES = ['easy', 'medium', 'hard'] as const
 
 export type PuzzleRef = { kind: 'daily'; date: string } | { kind: 'level'; level: number }
 
@@ -32,11 +36,26 @@ export const dayIndex = (date: string) => Date.parse(`${date}T00:00:00Z`) / DAY_
 export const dailyNumber = (date: string) => dayIndex(date) - dayIndex(FIRST_DAY) + 1
 
 export function difficultyOf(ref: PuzzleRef): Difficulty {
-  if (ref.kind === 'level') return ref.level <= 10 ? 'easy' : ref.level <= 30 ? 'medium' : 'hard'
+  if (ref.kind === 'level') return ref.level < FIRST_LEVEL.medium ? 'easy' : ref.level < FIRST_LEVEL.hard ? 'medium' : 'hard'
   const weekday = new Date(`${ref.date}T00:00:00Z`).getUTCDay()
   if (weekday === 1 || weekday === 2) return 'easy'
   return weekday === 0 || weekday === 6 ? 'hard' : 'medium'
 }
+
+type Progress = Pick<Overview, 'level' | 'skipped'>
+
+export const isOpen = (level: number, reached: number) => level <= reached || Object.values(FIRST_LEVEL).includes(level)
+
+/** The level to play next at a difficulty, or null when all of its levels are solved. */
+export function nextLevelAt(difficulty: Difficulty, { level, skipped }: Progress): number | null {
+  const at = (n: number) => difficultyOf({ kind: 'level', level: n }) === difficulty
+  const next = skipped.find(at) ?? Math.max(level, FIRST_LEVEL[difficulty])
+  return at(next) ? next : null
+}
+
+/** After a level: the one that follows it, unless that one is solved already. */
+export const levelAfter = (played: number, { level, skipped }: Progress) =>
+  skipped.includes(played + 1) ? played + 1 : level
 
 export function puzzleFor(ref: PuzzleRef): Puzzle {
   const seed = ref.kind === 'level' ? levelKey(ref.level) : dailyKey(ref.date)

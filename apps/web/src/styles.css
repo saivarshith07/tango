@@ -33,8 +33,6 @@ button:disabled { cursor: default; opacity: 0.4; }
 .start { display: flex; flex-direction: column; align-items: center; padding: 72px 16px 32px; text-align: center; }
 .start h1 { margin-top: 16px; font-size: 36px; font-weight: 600; line-height: 41px; }
 .tagline { margin-top: 4px; font-size: 16px; }
-.number { margin-top: 8px; font-size: 12px; }
-.start-note { margin-top: 20px; min-height: 18px; }
 .actions { display: flex; flex-direction: column; gap: 12px; width: min(400px, 100%); margin-top: 40px; text-align: left; }
 .actions input { height: 48px; padding: 0 16px; border: 0; border-radius: 8px; font: inherit; font-size: 16px; }
 .notice { display: grid; place-content: center; gap: 16px; padding: 16px; text-align: center; }
@@ -87,6 +85,11 @@ button:disabled { cursor: default; opacity: 0.4; }
 .levels h1 { margin-top: 16px; font-size: 24px; font-weight: 600; }
 .level-actions { display: grid; gap: 12px; margin: 16px 0 24px; }
 .level-actions .pill { min-height: 48px; }
+.difficulty { margin-bottom: 24px; }
+.difficulty h2 { margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+.difficulty div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.difficulty .pill { display: grid; min-height: 52px; padding: 6px 4px; border-radius: 12px; text-transform: capitalize; }
+.difficulty small { font-size: 12px; font-weight: 400; text-transform: none; }
 .pager { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .level-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 0; list-style: none; }
 .level { display: grid; padding: 0; place-items: center; width: 100%; aspect-ratio: 1; border: 2px solid var(--rule); border-radius: 8px; font-size: 18px; font-weight: 600; }
@@ -121,7 +124,7 @@ button:disabled { cursor: default; opacity: 0.4; }
 .time { font-size: 16px; }
 .leaderboard .alone { padding: 8px 16px; color: var(--soft); }
 .leaderboard + .actions { margin-top: 24px; }
-.account { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 12px; margin-top: 4px; }
+.account { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 12px; margin-top: 24px; }
 .account button { min-height: 40px; padding: 0 4px; text-decoration: underline; }
 
 .dialog { width: min(544px, calc(100vw - 16px)); max-height: calc(100dvh - 32px); margin: 32px auto auto; padding: 0; border: 0; border-radius: 8px; color: var(--ink); }

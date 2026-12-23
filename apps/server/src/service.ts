@@ -1,4 +1,4 @@
-import { LAST_LEVEL, dailyKey, dailyNumber, dayIndex, levelKey, parseKey, puzzleFor, type PuzzleRef } from '@tango/shared/catalog'
+import { LAST_LEVEL, dailyKey, dailyNumber, dayIndex, isOpen, parseKey, puzzleFor, type PuzzleRef } from '@tango/shared/catalog'
 import { isSolved, respectsGivens } from '@tango/shared/rules'
 import type { Board, Game, Overview, Puzzle, Run, Score, Scores } from '@tango/shared/types'
 import { RequestError } from './errors.ts'
@@ -21,13 +21,15 @@ export class GameService {
   overview(playerId: number, today: string): Overview {
     this.#requireCurrentDay(today)
     const solved = this.#games.solvedKeys(playerId).map(parseKey)
-    const levels = solved.flatMap((ref) => (ref?.kind === 'level' ? [ref.level] : []))
+    const levels = solvedLevels(solved)
+    const level = nextLevel(levels)
     const days = solved.flatMap((ref) => (ref?.kind === 'daily' ? [dayIndex(ref.date)] : []))
     const key = dailyKey(today)
     const daily = this.#games.find(playerId, key)
     return {
       daily: { key, number: dailyNumber(today), status: daily?.status ?? 'new', elapsedMs: daily?.elapsedMs ?? 0 },
-      level: Math.min(Math.max(0, ...levels) + 1, LAST_LEVEL),
+      level,
+      skipped: Array.from({ length: level - 1 }, (_, i) => i + 1).filter((n) => !levels.has(n)),
       streak: streaks(days, dayIndex(today)),
     }
   }
@@ -83,7 +85,7 @@ export class GameService {
     const ref = parseKey(key)
     if (!ref) throw new RequestError(404, 'There is no such puzzle.')
     if (ref.kind === 'daily') this.#requireCurrentDay(ref.date)
-    else if (ref.level > 1 && !this.#games.find(playerId, levelKey(ref.level - 1))?.best) {
+    else if (!isOpen(ref.level, nextLevel(solvedLevels(this.#games.solvedKeys(playerId).map(parseKey))))) {
       throw new RequestError(403, 'Finish the level before this one first.')
     }
     return { ref, puzzle: puzzleFor(ref) }
@@ -97,6 +99,11 @@ export class GameService {
     if (Math.abs(day - utcToday) > 1) throw new RequestError(403, 'That daily puzzle is not open today.')
   }
 }
+
+const solvedLevels = (solved: (PuzzleRef | null)[]) =>
+  new Set(solved.flatMap((ref) => (ref?.kind === 'level' ? [ref.level] : [])))
+
+const nextLevel = (solved: Set<number>) => Math.min(Math.max(0, ...solved) + 1, LAST_LEVEL)
 
 const newGame = (key: string, puzzle: Puzzle, best: Run | null): Game => ({
   key,

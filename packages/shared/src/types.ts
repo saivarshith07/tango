@@ -27,7 +27,10 @@ export type Game = {
 
 export type Overview = {
   daily: { key: string; number: number; status: GameStatus | 'new'; elapsedMs: number }
+  /** One past the highest solved level. */
   level: number
+  /** Unsolved levels below `level`, left behind by starting at a harder one. */
+  skipped: number[]
   streak: { current: number; best: number }
 }
 

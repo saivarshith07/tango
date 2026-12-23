@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dailyNumber, difficultyOf, parseKey, puzzleFor } from './catalog.ts'
+import { DIFFICULTIES, dailyNumber, difficultyOf, levelAfter, nextLevelAt, parseKey, puzzleFor } from './catalog.ts'
 import { generatePuzzle } from './generator.ts'
 import { getHint } from './hints.ts'
 import { findViolations, isSolved } from './rules.ts'
@@ -104,6 +104,18 @@ describe('catalog', () => {
     expect(levels).toEqual(['easy', 'medium', 'medium', 'hard'])
     const week = ['2026-12-28', '2026-12-30', '2027-01-02'].map((date) => difficultyOf({ kind: 'daily', date }))
     expect(week).toEqual(['easy', 'medium', 'hard'])
+  })
+
+  it('finds the next level at each difficulty', () => {
+    const next = (level: number, skipped: number[] = []) => DIFFICULTIES.map((d) => nextLevelAt(d, { level, skipped }))
+    expect(next(1)).toEqual([1, 11, 31])
+    expect(next(12, [3, 4])).toEqual([3, 12, 31])
+    expect(next(40, [20])).toEqual([null, 20, 40])
+  })
+
+  it('moves on to a skipped level, or past the solved ones', () => {
+    expect(levelAfter(3, { level: 32, skipped: [4, 5] })).toBe(4)
+    expect(levelAfter(5, { level: 32, skipped: [4] })).toBe(32)
   })
 
   it('numbers daily puzzles from the first day', () => {

@@ -209,6 +209,17 @@ describe('progress', () => {
     expect((await call('GET', '/games/level:2', asha)).status).toBe(200)
   })
 
+  it('lets a player start at medium or hard, and leaves the skipped levels open', async () => {
+    expect((await call('GET', '/games/level:12', asha)).status).toBe(403)
+    expect((await call('GET', '/games/level:31', asha)).status).toBe(200)
+    await save(asha, 'level:11', solutionOf(11))
+    expect(await overview(asha)).toMatchObject({ level: 12, skipped: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] })
+    expect((await call('GET', '/games/level:12', asha)).status).toBe(200)
+    expect((await call('GET', '/games/level:13', asha)).status).toBe(403)
+    await save(asha, 'level:5', solutionOf(5))
+    expect((await overview(asha)).skipped).toEqual([1, 2, 3, 4, 6, 7, 8, 9, 10])
+  })
+
   it("keeps each player's games apart", async () => {
     const ben = await signIn('ben@example.com', 'Ben')
     await save(asha, 'level:1', solutionOf(1))

@@ -6,7 +6,7 @@ import { EMPTY, MOON, SUN, type Board } from '@tango/shared/types'
 import { ApiError, api, localToday, type Snapshot } from './api.ts'
 import { formatTime, hintsLabel, initialsOf, nameFromEmail } from './format.ts'
 import { gameReducer, startState, type GameAction, type GameState } from './gameReducer.ts'
-import { backFrom, openOnLevels } from './route.ts'
+import { isHome } from './route.ts'
 import { Saver } from './saver.ts'
 import { readToken, storeToken } from './session.ts'
 
@@ -155,21 +155,6 @@ describe('login token', () => {
   })
 })
 
-describe('pages', () => {
-  afterEach(() => void vi.unstubAllGlobals())
-
-  it('sends the back arrow from a level to the levels, and from other pages home', () => {
-    expect(['/', '/levels', '/levels/7', '/daily', '/name'].map(backFrom)).toEqual([null, '/', '/levels', '/', '/'])
-  })
-
-  it('opens on the levels, but leaves a link to another page alone', () => {
-    const opened = (hash: string) => {
-      const replace = vi.fn()
-      vi.stubGlobal('window', { location: { hash, replace } })
-      openOnLevels()
-      return replace.mock.calls
-    }
-    expect(['', '#/'].map(opened)).toEqual([[['#/levels']], [['#/levels']]])
-    expect(['#/levels/7', '#/daily'].map(opened)).toEqual([[], []])
-  })
+it('treats the levels page as home', () => {
+  expect(['/', '/levels', '/levels/7', '/daily', '/name'].map(isHome)).toEqual([true, true, false, false, false])
 })
