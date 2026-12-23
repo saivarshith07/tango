@@ -125,9 +125,10 @@ describe('signing in', () => {
 
   it('says which is wrong: an uninvited email, or the phone number', async () => {
     start({ admin: 'asha@example.com' })
-    await signIn('asha@example.com')
+    await call('POST', '/friends', await signIn('asha@example.com'), { email: 'ben@example.com' })
+    await signIn('ben@example.com')
     const stranger = await login('stranger@example.com')
-    const wrong = await login('asha@example.com', '9000000000')
+    const wrong = await login('ben@example.com', '9000000000')
     expect([stranger.status, await stranger.json()]).toEqual([403, { error: expect.stringContaining("isn't invited") }])
     expect([wrong.status, await wrong.json()]).toEqual([401, { error: expect.stringContaining("doesn't match") }])
   })
@@ -135,9 +136,9 @@ describe('signing in', () => {
   it('checks the email first: new, returning, or not invited', async () => {
     start({ admin: 'asha@example.com' })
     const check = (email: string) => call('POST', '/login/check', '', { email })
-    expect(await (await check(' Asha@Example.com ')).json()).toEqual({ known: false, name: null })
+    expect(await (await check(' Asha@Example.com ')).json()).toEqual({ known: false, name: null, admin: true })
     await signIn('asha@example.com', 'Asha')
-    expect(await (await check('asha@example.com')).json()).toEqual({ known: true, name: 'Asha' })
+    expect(await (await check('asha@example.com')).json()).toEqual({ known: true, name: 'Asha', admin: true })
     expect((await check('stranger@example.com')).status).toBe(403)
     expect((await check('asha')).status).toBe(400)
   })
@@ -233,6 +234,20 @@ describe('invites', () => {
     expect((await call('GET', '/games/level:1', ben)).status).toBe(401)
     expect((await login('ben@example.com')).status).toBe(403)
     expect((await scores(admin)).top.map((score) => score.name)).toEqual(['Ben'])
+  })
+
+  it('gives the admin a password, and friends a phone number', async () => {
+    start({ admin: 'cara@example.com' })
+    expect((await login('cara@example.com', 'short')).status).toBe(400)
+    expect((await login('cara@example.com', 'Blue-Kite-42!')).status).toBe(200)
+    expect((await login('cara@example.com', 'Blue-Kite-42!')).status).toBe(200)
+    const wrong = await login('cara@example.com', 'blue-kite-42!')
+    expect([wrong.status, await wrong.json()]).toEqual([401, { error: expect.stringContaining('password') }])
+    expect(JSON.stringify(await db.query('SELECT * FROM tango.players'))).not.toContain('Blue-Kite')
+
+    await call('POST', '/friends', await tokenFrom(await login('cara@example.com', 'Blue-Kite-42!')), { email: 'ben@example.com' })
+    expect((await login('ben@example.com', 'Blue-Kite-42!')).status).toBe(400)
+    expect(await (await call('POST', '/login/check', '', { email: 'ben@example.com' })).json()).toMatchObject({ admin: false })
   })
 
   it('can never lock the admin out', async () => {

@@ -34,7 +34,7 @@ One repo with npm workspaces. Run every command from the top folder.
   open and unsolved.
 - **Signing in** starts with the email (`accounts.ts`). A new player then sets up their account on one page: name,
   phone number and how well they know the game. A returning player types only their phone number, which works as their
-  password. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed. The browser keeps the
+  password. The admin sets a real password in its place. Ten tries are allowed every 15 minutes. Phone numbers and sessions are stored hashed. The browser keeps the
   login token in `localStorage`, and it lasts 180 days.
 - **Scores** rank each puzzle by best time. A hint adds 15 seconds. Players see each other's names, never emails.
 - **The server decides** whether a board is solved and which levels are open.

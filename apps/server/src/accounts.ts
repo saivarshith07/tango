@@ -11,6 +11,7 @@ const SESSION_LIFE_MS = 180 * 24 * 60 * MINUTE
 const MAX_TRIES = 10
 const TRIES_WINDOW_MS = 15 * MINUTE
 const MAX_NAME = 24
+const MIN_PASSWORD = 8
 
 export type SignedIn = Omit<Player, 'admin'> & { id: number; startLevel: number }
 
@@ -34,22 +35,23 @@ export class Accounts {
   }
 
   /** The first step of signing in: says whether this email has an account yet. Refuses emails that aren't invited. */
-  async lookUp(emailInput: string): Promise<{ known: boolean; name: string | null }> {
+  async lookUp(emailInput: string): Promise<{ known: boolean; name: string | null; admin: boolean }> {
     const email = await this.#invitedEmail(emailInput)
     const [player] = await this.#db.query<{ name: string | null; phone_hash: string | null }>(
       'SELECT name, phone_hash FROM tango.players WHERE email = $1',
       [email],
     )
-    return { known: Boolean(player?.phone_hash), name: player?.name ?? null }
+    return { known: Boolean(player?.phone_hash), name: player?.name ?? null, admin: this.isAdmin(email) }
   }
 
   /**
    * Returns a new session token. A first sign-in creates the player, with the
    * name and starting difficulty from `setup` when the sign-in page sent them.
+   * The admin can change who plays, so in place of a phone number they give a password.
    */
   async signIn(emailInput: string, phoneInput: string, setup?: { name: string; start: string }): Promise<string> {
     const email = await this.#invitedEmail(emailInput)
-    const phone = normalPhone(phoneInput)
+    const phone = this.isAdmin(email) ? passwordOf(phoneInput) : normalPhone(phoneInput)
     if (!phone) throw new RequestError(400, "That doesn't look like a phone number.")
     if ((await this.#countTry(email)) > MAX_TRIES) {
       throw new RequestError(429, 'Too many tries for that email. Wait 15 minutes.')
@@ -60,7 +62,7 @@ export class Accounts {
       [email],
     )
     const known = player?.phone_hash
-    if (known && !(await isSamePhone(phone, known))) throw wrongPhone()
+    if (known && !(await isSamePhone(phone, known))) throw this.isAdmin(email) ? wrongPassword() : wrongPhone()
     const fresh = known
       ? null
       : { phoneHash: await hashPhone(phone), name: setup ? tidyName(setup.name) : null, startLevel: startLevelOf(setup?.start) }
@@ -187,6 +189,15 @@ export function normalPhone(input: string): string | null {
 }
 
 const wrongPhone = () => new RequestError(401, "That phone number doesn't match this email.")
+
+const wrongPassword = () => new RequestError(401, "That password isn't right.")
+
+function passwordOf(input: string): string {
+  if (input.length < MIN_PASSWORD || input.length > 72) {
+    throw new RequestError(400, `Use a password of at least ${MIN_PASSWORD} characters.`)
+  }
+  return input
+}
 
 function tidyName(input: string): string {
   const name = input.replace(/[\p{C}\s]+/gu, ' ').trim()

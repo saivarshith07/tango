@@ -47,8 +47,7 @@ function ReturnStep({ found, onBack, onSignedIn }: StepProps) {
   return (
     <Gate title={found.name ? `Welcome back, ${found.name}` : 'Welcome back'} note={found.email}>
       <form className="actions" onSubmit={submit}>
-        <label htmlFor="phone">Your phone number</label>
-        <input id="phone" type="tel" autoComplete="tel" autoFocus value={phone} onChange={(event) => setPhone(event.target.value)} />
+        <SecretField admin={found.admin} returning value={phone} onChange={setPhone} />
         {error && <p role="alert">{error}</p>}
         <button className="pill light" disabled={busy || !phone.trim()}>
           Sign in
@@ -69,14 +68,13 @@ function SetupStep({ found, onBack, onSignedIn }: StepProps) {
     void run(() => api.login(found.email, phone, { name, start }).then(onSignedIn))
   }
   return (
-    <Gate title="Welcome to Tango" note={`Set up your account for ${found.email}.`}>
+    <Gate title="Welcome to Tango" note={`Set up your ${found.admin ? 'admin ' : ''}account for ${found.email}.`}>
       <form className="actions" onSubmit={submit}>
         <label htmlFor="name">Name</label>
         <input id="name" autoComplete="nickname" maxLength={24} value={name} onChange={(event) => setName(event.target.value)} />
         <p>Other players see it next to your times.</p>
-        <label htmlFor="phone">Phone number</label>
-        <input id="phone" type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} />
-        <p>You'll sign in with this number next time.</p>
+        <SecretField admin={found.admin} value={phone} onChange={setPhone} />
+        <p>{found.admin ? "At least 8 characters. You'll sign in with it next time." : "You'll sign in with this number next time."}</p>
         <SkillChoice value={start} onChange={setStart} />
         {error && <p role="alert">{error}</p>}
         <button className="pill light" disabled={busy || !name.trim() || !phone.trim()}>
@@ -85,6 +83,22 @@ function SetupStep({ found, onBack, onSignedIn }: StepProps) {
         <BackLink onBack={onBack} />
       </form>
     </Gate>
+  )
+}
+
+type SecretProps = { admin: boolean; returning?: boolean; value: string; onChange: (value: string) => void }
+
+/** A friend's phone number, or the admin's password. */
+function SecretField({ admin, returning = false, value, onChange }: SecretProps) {
+  const label = admin ? 'Password' : returning ? 'Your phone number' : 'Phone number'
+  const kind = admin
+    ? ({ type: 'password', autoComplete: returning ? 'current-password' : 'new-password' } as const)
+    : ({ type: 'tel', autoComplete: 'tel' } as const)
+  return (
+    <>
+      <label htmlFor="phone">{label}</label>
+      <input id="phone" {...kind} autoFocus={returning} value={value} onChange={(event) => onChange(event.target.value)} />
+    </>
   )
 }
 

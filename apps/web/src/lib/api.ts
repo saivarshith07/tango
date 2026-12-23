@@ -3,7 +3,7 @@ import type { Board, Friend, Game, Overview, Player, Puzzle, Scores } from '@tan
 import { readToken, storeToken } from './session.ts'
 
 export type OpenGame = { puzzle: Puzzle; game: Game }
-export type FoundEmail = { known: boolean; name: string | null }
+export type FoundEmail = { known: boolean; name: string | null; admin: boolean }
 export type Snapshot = { board: Board; elapsedMs: number; hintsUsed: number }
 
 /** `status` is 0 when the server could not be reached. */
@@ -35,7 +35,7 @@ export const api = {
   session: () => request<{ player: Player | null }>('/session'),
   /** Whether an invited email has an account yet. */
   checkEmail: (email: string) => request<FoundEmail>('/login/check', { method: 'POST', body: JSON.stringify({ email }) }),
-  /** `setup` comes with a new player's first sign-in. */
+  /** `setup` comes with a new player's first sign-in. For the admin, `phone` carries their password. */
   login: async (email: string, phone: string, setup?: { name: string; start: Difficulty }) => {
     const body = JSON.stringify({ email, phone, ...setup })
     storeToken((await request<{ token: string }>('/login', { method: 'POST', body })).token)
