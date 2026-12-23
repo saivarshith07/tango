@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { DIFFICULTIES, LAST_LEVEL, difficultyOf, levelState, nextLevelAt, type LevelState } from '@tango/shared/catalog'
-import type { Overview } from '@tango/shared/types'
+import { DIFFICULTIES, LAST_LEVEL, difficultyOf, levelState, nextLevelAt, parseKey, puzzleFor, type LevelState } from '@tango/shared/catalog'
+import { MOON, SUN, type Board, type Overview } from '@tango/shared/types'
 import { api } from '../lib/api.ts'
 import { formatTime } from '../lib/format.ts'
 import { goTo } from '../lib/route.ts'
 import { useAction } from '../lib/useAction.ts'
 import { useLoad } from '../lib/useLoad.ts'
-import { ICON_URL, LockIcon } from './Icons.tsx'
+import { LockIcon } from './Icons.tsx'
 import { LoadFailure } from './Notice.tsx'
 
 const PAGE = 50
@@ -99,6 +99,9 @@ function Levels({ overview }: { overview: Overview }) {
 
 /** Today's puzzle, set apart from the levels so it's the first thing you see. */
 function Today({ daily, streak }: Pick<Overview, 'daily' | 'streak'>) {
+  const ref = parseKey(daily.key)
+  if (ref?.kind !== 'daily') return null
+  const day = new Date(`${ref.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
   const status = {
     new: 'Not played yet',
     playing: `In progress, ${formatTime(daily.elapsedMs)} so far`,
@@ -106,8 +109,8 @@ function Today({ daily, streak }: Pick<Overview, 'daily' | 'streak'>) {
   }[daily.status]
   return (
     <section className="today" aria-labelledby="today-title">
-      <img src={ICON_URL} alt="" width="48" height="48" />
       <div>
+        <p className="today-label">Daily puzzle · {day}</p>
         <h2 id="today-title">
           Today's puzzle <small>No. {daily.number}</small>
         </h2>
@@ -116,12 +119,22 @@ function Today({ daily, streak }: Pick<Overview, 'daily' | 'streak'>) {
           {streak.current > 0 && ` · ${streak.current}-day streak`}
         </p>
       </div>
-      <button className="pill light" onClick={() => goTo('/daily')}>
+      <Preview cells={puzzleFor(ref).givens} />
+      <button className={daily.status === 'solved' ? 'pill light' : 'pill gold'} onClick={() => goTo('/daily')}>
         {DAILY_LABEL[daily.status]}
       </button>
     </section>
   )
 }
+
+/** A small picture of the board as it starts. */
+const Preview = ({ cells }: { cells: Board }) => (
+  <div className="mini-board" aria-hidden>
+    {cells.map((cell, i) => (
+      <span key={i} className={cell === SUN ? 'sun' : cell === MOON ? 'moon' : undefined} />
+    ))}
+  </div>
+)
 
 function Account({ name, admin, onSignedOut }: Props) {
   const { run, busy } = useAction()
