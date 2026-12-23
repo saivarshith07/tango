@@ -11,7 +11,7 @@ export function Header({ onBack, onHelp }: { onBack: (() => void) | null; onHelp
         )}
         <span className="brand">
           <img src={ICON_URL} alt="" width="18" height="18" />
-          Tango
+          Tango <span className="brand-by">(Varshit)</span>
         </span>
         <button className="icon-button push-right" onClick={onHelp} aria-label="How to play">
           <HelpIcon />

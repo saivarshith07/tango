@@ -27,6 +27,7 @@ button:disabled { cursor: default; opacity: 0.4; }
 .header { background: #fff; border-bottom: 1px solid rgb(140 140 140 / 0.2); }
 .header-inner { display: flex; align-items: center; gap: 16px; height: 56px; max-width: 960px; margin: 0 auto; padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
 .brand { display: flex; align-items: center; gap: 6px; font-size: 18px; font-weight: 600; }
+.brand-by { color: var(--soft); font-weight: 400; }
 .icon-button { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: rgb(0 0 0 / 0.75); }
 
 .slate { flex: 1; background: var(--slate); color: rgb(255 255 255 / 0.9); }
