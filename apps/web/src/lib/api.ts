@@ -60,7 +60,9 @@ export const api = {
   /** `secret` is a friend's phone number or the admin's password. `setup` comes with a new player's first sign-in. */
   login: async (email: string, secret: string, setup?: { name: string; start: Difficulty }) => {
     const args = { p_email: email, p_secret: secret, p_name: setup?.name, p_start: setup?.start }
-    storeToken((await call<{ token: string }>('sign_in', args, { withToken: false })).token)
+    const { token } = await call<{ token?: string }>('sign_in', args, { withToken: false })
+    if (!token) throw new ApiError(401, "That didn't work. Check what you typed and try again.")
+    storeToken(token)
   },
   /** Always signs this browser out. If the backend can't be told, its copy of the login just runs out. */
   logout: async () => {
