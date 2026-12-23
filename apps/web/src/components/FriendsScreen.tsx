@@ -1,6 +1,7 @@
 import { useState, type SubmitEvent } from 'react'
 import type { Friend } from '@tango/shared/types'
 import { api } from '../lib/api.ts'
+import { daysAgo } from '../lib/format.ts'
 import { useAction } from '../lib/useAction.ts'
 import { useLoad } from '../lib/useLoad.ts'
 import { LoadFailure } from './Notice.tsx'
@@ -30,7 +31,8 @@ function Friends({ first }: { first: Friend[] }) {
     <main className="page">
       <div className="levels friends">
         <h1>Friends</h1>
-        <p className="muted">Only people on this list can sign in. No message is sent, so share Tango's link with them yourself.</p>
+        <p className="muted">Only people on this list can sign in, and only you can see how far each has got. No message is sent, so share
+          Tango's link with them yourself.</p>
         <form onSubmit={invite}>
           <label htmlFor="friend">Their email</label>
           <input id="friend" type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} />
@@ -44,7 +46,8 @@ function Friends({ first }: { first: Friend[] }) {
             <li key={friend.email}>
               <span>
                 <b>{friend.name ?? friend.email}</b>
-                <small>{[friend.name && friend.email, statusOf(friend)].filter(Boolean).join(' · ')}</small>
+                <small>{[friend.name && friend.email, friend.admin && 'Runs Tango'].filter(Boolean).join(' · ')}</small>
+                <small className="progress">{progressOf(friend)}</small>
               </span>
               {!friend.admin && (
                 <button
@@ -64,4 +67,9 @@ function Friends({ first }: { first: Friend[] }) {
   )
 }
 
-const statusOf = ({ admin, joined }: Friend) => (admin ? 'Runs Tango' : joined ? 'Joined' : "Hasn't signed in yet")
+/** How far they have got: only the admin sees this page. */
+function progressOf({ joined, level, solved, lastPlayed }: Friend): string {
+  if (!joined) return "Hasn't signed in yet"
+  const played = lastPlayed ? `played ${daysAgo(lastPlayed)}` : 'not played yet'
+  return `Level ${level?.toLocaleString()} · ${solved.toLocaleString()} solved · ${played}`
+}

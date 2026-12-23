@@ -20,3 +20,10 @@ export function initialsOf(name: string): string {
   const ends = words.length > 1 ? [words[0], words.at(-1)!] : words
   return ends.map((word) => [...word][0].toUpperCase()).join('')
 }
+
+/** "today", "yesterday" or "5 days ago", by the calendar of whoever is looking. */
+export function daysAgo(timestamp: string, now = new Date()): string {
+  const dayOf = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
+  const days = dayOf(now) - dayOf(new Date(timestamp))
+  return days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`
+}

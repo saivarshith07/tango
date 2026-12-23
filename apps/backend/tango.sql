@@ -262,11 +262,15 @@ language sql immutable set search_path = '' as $$
     'best', case when g.best_ms is not null then jsonb_build_object('ms', g.best_ms, 'hints', coalesce(g.best_hints, 0)) end)
 $$;
 
--- Everyone who may sign in, the admin first.
+-- Everyone who may sign in, the admin first, with how far each has got. Only the admin sees this.
 create or replace function tango.friends_json() returns jsonb
 language sql stable set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object('email', i.email, 'name', p.name, 'joined', p.id is not null,
-           'admin', tango.is_admin(i.email)) order by tango.is_admin(i.email) desc, i.email), '[]'::jsonb)
+           'admin', tango.is_admin(i.email),
+           'level', case when p.id is not null then tango.reached(p.id, p.start_level) end,
+           'solved', (select count(*) from tango.games g where g.player_id = p.id and g.best_ms is not null),
+           'lastPlayed', (select max(g.updated_at) from tango.games g where g.player_id = p.id))
+         order by tango.is_admin(i.email) desc, i.email), '[]'::jsonb)
   from (select email from tango.invites union select admin_email from tango.settings) i
   left join tango.players p on p.email = i.email
 $$;

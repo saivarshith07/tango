@@ -38,7 +38,18 @@ export type Overview = {
 
 export type Player = { email: string; name: string | null; admin: boolean }
 
-export type Friend = { email: string; name: string | null; joined: boolean; admin: boolean }
+export type Friend = {
+  email: string
+  name: string | null
+  joined: boolean
+  admin: boolean
+  /** The level they are on, once they have joined. */
+  level: number | null
+  /** How many puzzles they have solved. */
+  solved: number
+  /** When they last played, as a timestamp, or null if they never have. */
+  lastPlayed: string | null
+}
 
 export type Score = Run & { rank: number; name: string; you: boolean }
 

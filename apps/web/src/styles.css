@@ -112,6 +112,7 @@ button:disabled { cursor: default; opacity: 0.4; }
 .friends li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid rgb(140 140 140 / 0.2); }
 .friends li span { min-width: 0; overflow-wrap: anywhere; }
 .friends small { display: block; color: var(--soft); }
+.friends .progress { margin-top: 2px; color: var(--ink); }
 .skill { display: grid; gap: 8px; margin-top: 8px; padding: 0; border: 0; }
 .skill legend { margin-bottom: 8px; padding: 0; }
 .skill label { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid rgb(255 255 255 / 0.4); border-radius: 8px; cursor: pointer; }

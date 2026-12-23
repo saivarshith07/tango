@@ -204,8 +204,8 @@ describe('invites', () => {
   it('lets only invited people in, once the admin adds them', async () => {
     expect((await login('ben@example.com')).status).toBe(403)
     expect((await invite(' Ben@Example.com ')).body).toEqual([
-      { email: 'asha@example.com', name: 'Asha', joined: true, admin: true },
-      { email: 'ben@example.com', name: null, joined: false, admin: false },
+      { email: 'asha@example.com', name: 'Asha', joined: true, admin: true, level: 1, solved: 0, lastPlayed: null },
+      { email: 'ben@example.com', name: null, joined: false, admin: false, level: null, solved: 0, lastPlayed: null },
     ])
     expect((await login('ben@example.com')).status).toBe(200)
     expect((await invite('ben')).status).toBe(400)
@@ -220,6 +220,22 @@ describe('invites', () => {
     expect((await open(ben, 'level:1')).status).toBe(401)
     expect((await login('ben@example.com')).status).toBe(403)
     expect((await scores(admin)).top.map((score) => score.name)).toEqual(['Ben'])
+  })
+
+  it('shows the admin how far each friend has got', async () => {
+    await invite('ben@example.com')
+    await invite('cara@example.com')
+    const ben = tokenFrom(await login('ben@example.com', PHONE, { name: 'Ben', start: 'medium' }))
+    await save(ben, 'level:11', solutionOf(11))
+    await save(ben, 'level:12', level(12).givens)
+    await save(ben, DAILY, solveByLogic(puzzleFor({ kind: 'daily', date: TODAY }))!)
+    await signIn('cara@example.com', 'Cara')
+    const seen = (await rpc('friends', { p_token: admin })).body as Friend[]
+    expect(seen.slice(1)).toEqual([
+      { email: 'ben@example.com', name: 'Ben', joined: true, admin: false, level: 12, solved: 2, lastPlayed: expect.any(String) },
+      { email: 'cara@example.com', name: 'Cara', joined: true, admin: false, level: 1, solved: 0, lastPlayed: null },
+    ])
+    expect(Number.isNaN(Date.parse(seen[1].lastPlayed!))).toBe(false)
   })
 
   it('gives the admin a password, and friends a phone number', async () => {

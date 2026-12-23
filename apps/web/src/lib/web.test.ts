@@ -4,7 +4,7 @@ import type { Hint } from '@tango/shared/hints'
 import { solveByLogic } from '@tango/shared/solver'
 import { EMPTY, MOON, SUN, type Board } from '@tango/shared/types'
 import { ApiError, api, localToday, type Snapshot } from './api.ts'
-import { formatTime, hintsLabel, initialsOf, nameFromEmail } from './format.ts'
+import { daysAgo, formatTime, hintsLabel, initialsOf, nameFromEmail } from './format.ts'
 import { gameReducer, startState, type GameAction, type GameState } from './gameReducer.ts'
 import { isHome } from './route.ts'
 import { Saver } from './saver.ts'
@@ -105,6 +105,12 @@ it('formats times and dates', () => {
 it('labels hints and shortens names', () => {
   expect([0, 1, 2].map(hintsLabel)).toEqual(['No hints', '1 hint', '2 hints'])
   expect(['Asha', 'asha k', 'Ana Maria Lopez', '😀 Sam'].map(initialsOf)).toEqual(['A', 'AK', 'AL', '😀S'])
+})
+
+it('says how long ago someone played, by calendar days', () => {
+  const now = new Date(2027, 0, 10, 0, 30)
+  const played = (day: number, hour: number, minute: number) => daysAgo(new Date(2027, 0, day, hour, minute).toISOString(), now)
+  expect([played(10, 0, 5), played(9, 23, 55), played(5, 12, 0)]).toEqual(['today', 'yesterday', '5 days ago'])
 })
 
 it('suggests a name from an email', () => {
